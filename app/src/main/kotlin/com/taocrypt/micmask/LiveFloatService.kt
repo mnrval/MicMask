@@ -308,7 +308,7 @@ class LiveFloatService : Service() {
             searchEdit = EditText(this@LiveFloatService).apply {
                 hint = tr("搜索音效"); setHintTextColor(V2_SUB)
                 setTextColor(V2_TEXT); setHighlightColor(V2_ACCENT_FILL); textSize = 11.5f * ps
-                singleLine = true; includeFontPadding = false; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                setSingleLine(true); includeFontPadding = false; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
                 setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
                 background = GradientDrawable().apply { setColor(V2_PAD); cornerRadius = dp(8).toFloat(); setStroke(dp(1), V2_STROKE) }
                 setOnFocusChangeListener { _, has ->
@@ -934,7 +934,7 @@ class LiveFloatService : Service() {
         val y = bodyScroll?.scrollY ?: 0
         sfxRow.removeAllViews(); sfxChips.clear()
         sfxHead.forEach { it.visibility = View.VISIBLE }; sfxRow.visibility = View.VISIBLE
-        if (vm == null || st == null) { bodyScroll?.post { it.scrollTo(0, y) }; return }
+        if (vm == null || st == null) { bodyScroll?.let { b -> b.post { b.scrollTo(0, y) } }; return }
         rebuildToolbar()
         val pins = Prefs.main(applicationContext).getStringSet("sfx_pins", emptySet()).orEmpty()
         var visible = st.sounds.filter { it.pack !in st.packsOff }
@@ -1023,7 +1023,7 @@ class LiveFloatService : Service() {
                 sfxRow.addView(row)
             }
         }
-        bodyScroll?.post { it.scrollTo(0, y) }
+        bodyScroll?.let { b -> b.post { b.scrollTo(0, y) } }
     }
 
     private fun paintSfx(st: UiState?) {
