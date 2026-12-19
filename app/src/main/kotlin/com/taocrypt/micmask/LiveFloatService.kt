@@ -452,6 +452,21 @@ class LiveFloatService : Service() {
         }
         attachDrag(ball)
         wm.addView(root, lp)
+        // v2.1b：rekam inset real-time window ini → ball langsung di-re-clamp + re-place saat bar muncul/sembunyi（anti「tembus navigation」）
+        root?.setOnApplyWindowInsetsListener { _, insets ->
+            val ni = runCatching { insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()) }.getOrNull()
+            if (ni != null && liveInsetRect != ni) {
+                liveInsetRect = ni
+                val sa = safeArea()
+                val bw = ball.width.takeIf { it > 0 } ?: dp(ballDp)
+                val bh = ball.height.takeIf { it > 0 } ?: bw
+                val nx = ballX.coerceIn(sa.l, maxOf(sa.l, sa.r - bw))
+                val ny = ballY.coerceIn(sa.t, maxOf(sa.t, sa.b - bh))
+                if (nx != ballX || ny != ballY) { ballX = nx; ballY = ny }
+                fitPanelHeight(); applyExpandOrder(); place(false)
+            }
+            insets
+        }
         peeked = false
         root?.post {
             // v2.1：panel 高度按安全区可用空间封顶（替代旧「屏幕 78%」规则）+ 展开方向 + 定位
@@ -577,7 +592,9 @@ class LiveFloatService : Service() {
     }
 
     private fun attachDrag(v: View) {
-        var sx = 0f; var sy = 0f; var moved = false
+        // v2.1b：sx/sy = titik sentuh awal; sbx/sby = posisi ball saat DOWN — dx/dy kumulatif dihitung terhadap ANCOR AWAL,
+        // bukan terhadap ballX yang berubah tiap event（bug v2.1: ballX + dx kumulatif = lari berakselerasi「kabur kesana kemari」）
+        var sx = 0f; var sy = 0f; var sbx = 0; var sby = 0; var moved = false
         // 单击展开/收起（等双击超时才执行）；双击打开 App；长按关闭悬浮窗
         var longFired = false; var lastUp = 0L
         val dbl = android.view.ViewConfiguration.getDoubleTapTimeout().toLong()
@@ -589,7 +606,7 @@ class LiveFloatService : Service() {
         }
         v.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { cancelHide(); if (peeked) unpeek(); dockAnim?.cancel(); sx = e.rawX; sy = e.rawY; moved = false
+                MotionEvent.ACTION_DOWN -> { cancelHide(); if (peeked) unpeek(); dockAnim?.cancel(); sx = e.rawX; sy = e.rawY; sbx = ballX; sby = ballY; moved = false
                     longFired = false; h.postDelayed(longRun, android.view.ViewConfiguration.getLongPressTimeout().toLong()); true }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - sx; val dy = e.rawY - sy
@@ -599,8 +616,8 @@ class LiveFloatService : Service() {
                         val sa = safeArea()
                         val bw = ball.width.takeIf { it > 0 } ?: dp(ballDp)
                         val bh = ball.height.takeIf { it > 0 } ?: bw
-                        val nbx = (ballX + dx.toInt()).coerceIn(sa.l, maxOf(sa.l, sa.r - bw))
-                        val nby = (ballY + dy.toInt()).coerceIn(sa.t, maxOf(sa.t, sa.b - bh))
+                        val nbx = (sbx + dx.toInt()).coerceIn(sa.l, maxOf(sa.l, sa.r - bw))
+                        val nby = (sby + dy.toInt()).coerceIn(sa.t, maxOf(sa.t, sa.b - bh))
                         if (nbx != ballX || nby != ballY) {
                             ballX = nbx; ballY = nby
                             val r = root
@@ -719,12 +736,26 @@ class LiveFloatService : Service() {
      *  所有 clamp（drag/snap/resize/panel 高度）都以它为界——横屏时导航栏在右侧，旧 screen()（不减 inset）
      *  会让 ball 右贴边后沉进导航按钮下方变得不可点，这就是「只能放左边、中间放不下」的根因。 */
     private class Sa(val l: Int, val t: Int, val r: Int, val b: Int) { val w get() = r - l; val h get() = b - t }
-    private fun safeArea(): Sa =
-        if (Build.VERSION.SDK_INT >= 30) {
-            val m = wm.currentWindowMetrics; val bd = m.bounds
-            val ins = m.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            Sa(bd.left + ins.left, bd.top + ins.top, bd.right - ins.right, bd.bottom - ins.bottom)
-        } else resources.displayMetrics.let { Sa(0, 0, it.widthPixels, it.heightPixels) }
+    /** v2.1b：inset yang benar-benar ter-dispatch ke window ini（listener real-time——tampil/sembunyi nav immersive、cutout、rotasi） */
+    private var liveInsetRect: android.graphics.Rect? = null
+    /** v2.1b：Safe area = bounds layar − inset MAX dari semua sumber（defensif multi-sumber: listener window /
+     *  rootWindowInsets / currentWindowMetrics）——sumber mana pun yang melaporkan tinggi bar, ball dijamin di atasnya;
+     *  mode immersive（semua sumber 0）→ layar penuh tetap terpakai. */
+    private fun safeArea(): Sa {
+        val bd = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds
+        else resources.displayMetrics.let { android.graphics.Rect(0, 0, it.widthPixels, it.heightPixels) }
+        var l = 0; var t = 0; var r = 0; var b = 0
+        liveInsetRect?.let { l = maxOf(l, it.left); t = maxOf(t, it.top); r = maxOf(r, it.right); b = maxOf(b, it.bottom) }
+        runCatching { root?.rootWindowInsets?.let { ri ->
+            val i = ri.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            l = maxOf(l, i.left); t = maxOf(t, i.top); r = maxOf(r, i.right); b = maxOf(b, i.bottom)
+        } }
+        if (Build.VERSION.SDK_INT >= 30) runCatching {
+            val i = wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            l = maxOf(l, i.left); t = maxOf(t, i.top); r = maxOf(r, i.right); b = maxOf(b, i.bottom)
+        }
+        return Sa(bd.left + l, bd.top + t, bd.right - r, bd.bottom - b)
+    }
 
     /** v2.1：由 ball 规范位置 + dock + 展开方向派生窗口目标位置（lp.x/lp.y）；place() 与 drag 共用同一公式 */
     private fun targetLp(): Pair<Int, Int> {
