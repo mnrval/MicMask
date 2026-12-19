@@ -454,9 +454,11 @@ class LiveFloatService : Service() {
         wm.addView(root, lp)
         // v2.1b：rekam inset real-time window ini → ball langsung di-re-clamp + re-place saat bar muncul/sembunyi（anti「tembus navigation」）
         root?.setOnApplyWindowInsetsListener { _, insets ->
-            val ni = runCatching { insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()) }.getOrNull()
-            if (ni != null && liveInsetRect != ni) {
-                liveInsetRect = ni
+            // v2.1b：getInsets() mengembalikan android.graphics.Insets——konversi ke Rect（equals berbasis nilai → guard anti-loop andal）
+            val r = runCatching { insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()) }
+                .getOrNull()?.let { android.graphics.Rect(it.left, it.top, it.right, it.bottom) }
+            if (r != null && liveInsetRect != r) {
+                liveInsetRect = r
                 val sa = safeArea()
                 val bw = ball.width.takeIf { it > 0 } ?: dp(ballDp)
                 val bh = ball.height.takeIf { it > 0 } ?: bw
