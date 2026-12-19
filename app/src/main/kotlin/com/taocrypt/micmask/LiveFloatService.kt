@@ -961,6 +961,8 @@ class LiveFloatService : Service() {
                     val label = TextView(this).apply {
                         text = fmtLabel(so.name)
                         setTextColor(V2_TEXT); textSize = 11.5f * ps; maxLines = 2
+                        // v2 design tokens：label pad semibold（sans-serif-medium）
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                         ellipsize = android.text.TextUtils.TruncateAt.END
                         gravity = Gravity.CENTER; includeFontPadding = false
                         setPadding(sdp(6), sdp(2), sdp(6), sdp(2))
@@ -970,6 +972,17 @@ class LiveFloatService : Service() {
                             marginStart = sdp(3); marginEnd = sdp(3); topMargin = sdp(3); bottomMargin = sdp(3)
                         }
                         background = padDrawable(local, false)
+                        // v2 design tokens：stripe kiri——#F59E0B（Local Audio）/ #10B981（My sounds & preset）；
+                        // sudut kiri dibulatkan mengikuti radius pad（setCornerRadii eksplisit: getter baru API 29, hindari synthetic property）
+                        addView(View(this).apply {
+                            layoutParams = android.widget.FrameLayout.LayoutParams(sdp(3), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                            }
+                            background = GradientDrawable().apply {
+                                setColor(if (local) V2_LOCAL else V2_ACCENT)
+                                setCornerRadii(floatArrayOf(dp(8).toFloat(), dp(8).toFloat(), 0f, 0f, 0f, 0f, dp(8).toFloat(), dp(8).toFloat()))
+                            }
+                        })
                         addView(label, android.widget.FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                         if (local) addView(TextView(this@LiveFloatService).apply {
