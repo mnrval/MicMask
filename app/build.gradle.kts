@@ -61,15 +61,11 @@ android {
             getByName("debug") { signingConfig = signingConfigs.getByName("taocrypt") }
             getByName("release") { signingConfig = signingConfigs.getByName("taocrypt") }
         }
-        // Tactical Grid v2 (feat/tactical-grid-v2)：side-by-side build——release 加 applicationIdSuffix ".tactical"，
-        // 可与正式版 MicMask 共存安装、互不覆盖。安全性已审计：manifest 所有 authorities 均由 ${applicationId}.* 派生；
-        // 运行代码用 ctx.packageName；硬编码命中仅为类名前缀（不随 applicationId 变）或 fallback 字符串。
-        // 背景：fork CI 没有 ANDROID_KEYSTORE secrets → 只能用临时调试密钥，无法覆盖安装正式版签名包，
-        // side-by-side 是不卸载正式版、不丢用户数据（500MB+ 音频）的唯一非破坏路径。
-        getByName("release") {
-            applicationIdSuffix = ".tactical"
-            versionNameSuffix = "-tactical"
-        }
+        // v2.1b：用户决定——applicationId 保持正式 com.taocrypt.micmask（「 tanpa embel-embel tactical」）；
+        // 签名 key  konsisten antar-build lewat GitHub Secrets fork（ANDROID_KEYSTORE_*，di-generate sekali，
+        // 非每次 run random）→ build kita satu sama lain bisa update in-place TANPA uninstall.
+        // Catatan: install PERTAMA tetap harus uninstall versi rilis resmi（key resmi ≠ key kita——dinding tanda tangan
+        // Android）; backup audio via export .mim3 dulu. Setelah itu tidak ada uninstall untuk update kita berikutnya.
     }
 
     lint {

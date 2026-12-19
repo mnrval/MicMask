@@ -2,7 +2,7 @@ name: Build
 
 # push 到 main      -> 构建 APK，上传为 workflow 产物
 # push 到 feat/module-zygisk -> 同上（进程内供音开发分支，只出产物，不发版）
-# push 到 feat/tactical-grid-v2 -> 同上（Tactical Grid v2 分支；release 带 .tactical applicationId，side-by-side 测试包）
+# push 到 feat/tactical-grid-v2 -> 同上（Tactical Grid v2 分支；applicationId 正式 + signing key konsisten via Secrets fork）
 # push v* 标签       -> 同上，再发布 GitHub Release（APK + 系统权限模块 zip + update.json，说明取自 CHANGELOG.md）
 # pull_request      -> 只构建
 on:
