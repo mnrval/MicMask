@@ -61,6 +61,15 @@ android {
             getByName("debug") { signingConfig = signingConfigs.getByName("taocrypt") }
             getByName("release") { signingConfig = signingConfigs.getByName("taocrypt") }
         }
+        // Tactical Grid v2 (feat/tactical-grid-v2)：side-by-side build——release 加 applicationIdSuffix ".tactical"，
+        // 可与正式版 MicMask 共存安装、互不覆盖。安全性已审计：manifest 所有 authorities 均由 ${applicationId}.* 派生；
+        // 运行代码用 ctx.packageName；硬编码命中仅为类名前缀（不随 applicationId 变）或 fallback 字符串。
+        // 背景：fork CI 没有 ANDROID_KEYSTORE secrets → 只能用临时调试密钥，无法覆盖安装正式版签名包，
+        // side-by-side 是不卸载正式版、不丢用户数据（500MB+ 音频）的唯一非破坏路径。
+        getByName("release") {
+            applicationIdSuffix = ".tactical"
+            versionNameSuffix = "-tactical"
+        }
     }
 
     lint {
