@@ -329,8 +329,9 @@ class LiveFloatService : Service() {
                 })
             }
             searchClear = TextView(this@LiveFloatService).apply {
-                text = "✕"; setTextColor(V2_SUB); textSize = 12f * ps; gravity = Gravity.CENTER; includeFontPadding = false
-                setPadding(sdp(8), sdp(6), sdp(8), sdp(6)); visibility = View.GONE
+                text = "✕"; setTextColor(V2_SUB); textSize = 13f * ps; gravity = Gravity.CENTER; includeFontPadding = false
+                // v2.1：≥38dp 命中区
+                setPadding(sdp(10), sdp(8), sdp(10), sdp(8)); minHeight = dp(38); visibility = View.GONE
                 setOnClickListener { searchEdit?.setText(""); searchEdit?.clearFocus(); hideIme() }
             }
             val searchRow = LinearLayout(this@LiveFloatService).apply {
@@ -350,9 +351,11 @@ class LiveFloatService : Service() {
             setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END; includeFontPadding = false; text = "—"
         }
         deckStop = TextView(this).apply {
-            text = tr("停止"); setTextColor(V2_STOP); textSize = 12f * ps; setTypeface(Typeface.DEFAULT_BOLD)
+            text = tr("停止"); setTextColor(V2_STOP); textSize = 13f * ps; setTypeface(Typeface.DEFAULT_BOLD)
             background = GradientDrawable().apply { setColor(0x00000000); setStroke(dp(1), V2_STOP); cornerRadius = dp(R2).toFloat() }
-            setPadding(sdp(12), sdp(6), sdp(12), sdp(6)); includeFontPadding = false; alpha = 0.35f
+            // v2.1：≥40dp 高 + ≥60dp 宽命中区（旧 ~26dp 游戏握持时指尖难中）；字居中
+            gravity = Gravity.CENTER; minHeight = dp(40); minWidth = dp(60); includeFontPadding = false
+            setPadding(sdp(12), sdp(8), sdp(12), sdp(8)); alpha = 0.35f
             setOnClickListener {
                 cancelHide()
                 vm()?.stopSound()
@@ -367,10 +370,12 @@ class LiveFloatService : Service() {
         }
         // v2 3C：LOOP chip——真实 setSfxLoop API（绿描边+tint=开）；点击 toggleLoop()
         deckLoop = TextView(this).apply {
-            text = "LOOP"; setTextColor(V2_SUB); textSize = 10f * ps; setTypeface(Typeface.DEFAULT_BOLD)
+            text = "LOOP"; setTextColor(V2_SUB); textSize = 12f * ps; setTypeface(Typeface.DEFAULT_BOLD)
             gravity = Gravity.CENTER; includeFontPadding = false
             background = GradientDrawable().apply { setColor(0x00000000); cornerRadius = dp(R2).toFloat(); setStroke(dp(1), V2_STROKE) }
-            setPadding(sdp(8), sdp(4), sdp(8), sdp(4))
+            // v2.1：≥40dp 高 + ≥58dp 宽命中区（与 STOP 同排同高，单手盲触不跑偏）
+            minHeight = dp(40); minWidth = dp(58)
+            setPadding(sdp(10), sdp(8), sdp(10), sdp(8))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sdp(6) }
             setOnClickListener { cancelHide(); toggleLoop() }
         }
@@ -994,13 +999,12 @@ class LiveFloatService : Service() {
                                 Gravity.BOTTOM or Gravity.END)
                         })
                         // v2 3B：右上角星形角标 = pin 切换（独立点击区，不触发播放）；★ 已置顶（琥珀）/ ☆ 未置顶（暗）
+                        // v2.1：固定 34dp 命中盒（旧 wrap ~18dp 指尖难中）；字形居中、盒仍贴 TOP|END
                         addView(TextView(this@LiveFloatService).apply {
                             text = if (so.id in pins) "★" else "☆"
-                            setTextColor(if (so.id in pins) V2_LOCAL else 0x55FFFFFF)
-                            textSize = 10f * ps; includeFontPadding = false
-                            setPadding(sdp(5), sdp(1), sdp(5), sdp(2))
-                            layoutParams = android.widget.FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
+                            setTextColor(if (so.id in pins) V2_LOCAL else 0x66FFFFFF)
+                            textSize = 12f * ps; gravity = Gravity.CENTER; includeFontPadding = false
+                            layoutParams = android.widget.FrameLayout.LayoutParams(dp(34), dp(34), Gravity.TOP or Gravity.END)
                             setOnClickListener {
                                 cancelHide()
                                 val cur = Prefs.main(applicationContext).getStringSet("sfx_pins", emptySet()).orEmpty().toMutableSet()
