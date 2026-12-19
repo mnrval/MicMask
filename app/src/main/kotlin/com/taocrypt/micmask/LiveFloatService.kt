@@ -974,7 +974,8 @@ class LiveFloatService : Service() {
                         background = padDrawable(local, false)
                         // v2 design tokens：stripe kiri——#F59E0B（Local Audio）/ #10B981（My sounds & preset）；
                         // sudut kiri dibulatkan mengikuti radius pad（setCornerRadii eksplisit: getter baru API 29, hindari synthetic property）
-                        addView(View(this).apply {
+                        // this@LiveFloatService：di dalam apply(FrameLayout) `this` = pad, bukan Service（Context）
+                        addView(View(this@LiveFloatService).apply {
                             layoutParams = android.widget.FrameLayout.LayoutParams(sdp(3), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                             }
