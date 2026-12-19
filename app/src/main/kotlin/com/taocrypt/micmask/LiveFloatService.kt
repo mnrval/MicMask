@@ -24,6 +24,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
@@ -84,8 +85,13 @@ class LiveFloatService : Service() {
     private lateinit var ball: android.widget.FrameLayout
     private lateinit var ring: GradientDrawable
     private var muteBadge: TextView? = null
-    private var dockRight = false
-    private var homeY = 0
+    /** v2.1：dock 三态 0=左贴边 1=右贴边 2=free（松手中区Stay，含正中）；旧 lf_right 布尔迁移到前两态 */
+    private var dock = 0
+    /** v2.1：ball 规范位置（左上角，屏幕 px）——drag/snap/persist/panel 定位全围绕它；place() 由此派生窗口 lp.x/lp.y */
+    private var ballX = 0
+    private var ballY = 0
+    /** v2.1：展开方向——true=panel 在 ball 上方（下方空间不够时）；由 fitPanelHeight() 计算 */
+    private var expandAbove = false
     /** 外观（设置页可调）：悬浮球直径 dp、悬浮球透明度、控制窗缩放、控制窗透明度 */
     private var ballDp = 45; private var ballAlpha = 0.9f; private var ps = 0.85f; private var panelAlpha = 1f
     private fun sdp(v: Int) = (v * ps * resources.displayMetrics.density).toInt()
@@ -210,7 +216,9 @@ class LiveFloatService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = p.getInt("lf_x", dp(8)); y = p.getInt("lf_y", dp(200)) }
 
-        dockRight = p.getBoolean("lf_right", false); homeY = lp.y
+        // v2.1：dock 三态（lf_dock 优先；旧安装迁移 lf_right）；ball 位置沿用 lf_x/lf_y（语义现为 ball 规范位置）
+        dock = p.getInt("lf_dock", if (p.getBoolean("lf_right", false)) 1 else 0)
+        ballX = p.getInt("lf_x", dp(8)); ballY = p.getInt("lf_y", dp(200))
         ballDp = p.getInt("lf_ball_dp", 45).coerceIn(32, 80); ballAlpha = p.getFloat("lf_ball_alpha", 0.9f).coerceIn(0.2f, 1f)
         ps = p.getFloat("lf_panel_scale", 0.85f).coerceIn(0.7f, 1.5f); panelAlpha = p.getFloat("lf_panel_alpha", 1f).coerceIn(0.3f, 1f)
         lfFilter = p.getInt("lf_filter", 0).coerceIn(0, 3)
@@ -437,22 +445,17 @@ class LiveFloatService : Service() {
             addView(deckRow); addView(space(8)); addView(bottomWrap)
         }
         root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = if (dockRight) Gravity.END else Gravity.START; addView(ball); addView(panel)
+            orientation = LinearLayout.VERTICAL
+            // v2.1：水平对齐随 dock——右=贴安全区右缘；free=ball 居中于 panel（ball 中心=panel 中心）；左=贴左缘
+            gravity = when (dock) { 1 -> Gravity.END; 2 -> Gravity.CENTER_HORIZONTAL; else -> Gravity.START }
+            addView(ball); addView(panel)
         }
         attachDrag(ball)
         wm.addView(root, lp)
         peeked = false
         root?.post {
-            // v2：未手动设过高度时，内容超过屏幕 78% 就封顶（网格走 bodyScroll 内滚，窗口不会伸出屏幕外）
-            if (Prefs.main(applicationContext).getInt("lf_panel_h", 0) <= 0) {
-                val maxH = (screen().second * 0.78f).toInt()
-                if (maxH > 0 && panel.height >= maxH) {
-                    val l = panel.layoutParams as LinearLayout.LayoutParams
-                    l.height = maxH; panel.layoutParams = l
-                    bodyScroll?.layoutParams = scrollLp(maxH)
-                }
-            }
-            place(false)
+            // v2.1：panel 高度按安全区可用空间封顶（替代旧「屏幕 78%」规则）+ 展开方向 + 定位
+            fitPanelHeight(); applyExpandOrder(); place(false)
         }
         tick(); scheduleHide()
     }
@@ -462,8 +465,9 @@ class LiveFloatService : Service() {
         if (resizing || Prefs.main(applicationContext).getInt("lf_panel_w", 0) > 0) return
         val p = panel.layoutParams as? LinearLayout.LayoutParams ?: return
         modeRow.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        val want = minOf(maxOf(dp(268), modeRow.measuredWidth + panel.paddingLeft + panel.paddingRight), screen().first - dp(8))
-        val base = minOf(dp(268), screen().first - dp(8))
+        val sa = safeArea()
+        val want = minOf(maxOf(dp(268), modeRow.measuredWidth + panel.paddingLeft + panel.paddingRight), sa.w - dp(8))
+        val base = minOf(dp(268), sa.w - dp(8))
         val target = maxOf(base, want)
         if (p.width != target) { p.width = target; panel.layoutParams = p; root?.post { place(true) } }
     }
@@ -476,8 +480,8 @@ class LiveFloatService : Service() {
     /** 右下角缩放柄：长按后拖动缩放控制窗，松手保存 */
     private var bodyScroll: android.widget.ScrollView? = null
     /** 控制窗宽高（px）：宽默认 268dp，高 0 = 随内容 */
-    private fun panelW() = Prefs.main(applicationContext).getInt("lf_panel_w", 268).let { minOf(dp(it), screen().first - dp(8)) }
-    private fun panelH() = Prefs.main(applicationContext).getInt("lf_panel_h", 0).let { if (it <= 0) ViewGroup.LayoutParams.WRAP_CONTENT else minOf(dp(it), screen().second - dp(80)) }
+    private fun panelW() = Prefs.main(applicationContext).getInt("lf_panel_w", 268).let { minOf(dp(it), safeArea().w - dp(8)).coerceAtLeast(dp(160)) }
+    private fun panelH() = Prefs.main(applicationContext).getInt("lf_panel_h", 0).let { if (it <= 0) ViewGroup.LayoutParams.WRAP_CONTENT else minOf(dp(it), safeArea().h - dp(80)) }
     private fun scrollLp(ph: Int) = if (ph == ViewGroup.LayoutParams.WRAP_CONTENT) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(-1, 0, 1f)
 
     private var scaleToast: android.widget.Toast? = null
@@ -539,10 +543,12 @@ class LiveFloatService : Service() {
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; false }
                 MotionEvent.ACTION_MOVE -> if (armed) {
-                    val (sw, sh) = screen()
-                    val dx = (e.rawX - sx).toInt() * (if (dockRight) -1 else 1)
-                    val nw = (w0 + dx).coerceIn(dp(180), sw - dp(8))
-                    val nh = (h0 + (e.rawY - sy).toInt()).coerceIn(dp(120), sh - dp(80))
+                    // v2.1：resize 上限随安全区，且为 ball+间隙预留空间——panel+ball 永远完整在屏内（修「拉宽拉高后 layout 沉底」）
+                    val sa = safeArea()
+                    val bh = ball.height.takeIf { it > 0 } ?: dp(ballDp)
+                    val dx = (e.rawX - sx).toInt() * (if (dock == 1) -1 else 1)
+                    val nw = (w0 + dx).coerceIn(dp(180), maxOf(dp(180), sa.w - dp(8)))
+                    val nh = (h0 + (e.rawY - sy).toInt()).coerceIn(dp(120), maxOf(dp(120), sa.h - bh - dp(24)))
                     val l = panel.layoutParams as LinearLayout.LayoutParams
                     if (l.width != nw || l.height != nh) {
                         l.width = nw; l.height = nh; panel.layoutParams = l
@@ -554,7 +560,7 @@ class LiveFloatService : Service() {
                     val d = resources.displayMetrics.density
                     Prefs.main(applicationContext).edit().putInt("lf_panel_w", (panel.layoutParams.width / d).toInt())
                         .putInt("lf_panel_h", (panel.layoutParams.height / d).toInt()).apply()
-                    root?.post { place(true) }
+                    root?.post { fitPanelHeight(); place(true) }
                     true } else false
                 else -> false
             }
@@ -571,7 +577,7 @@ class LiveFloatService : Service() {
     }
 
     private fun attachDrag(v: View) {
-        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
+        var sx = 0f; var sy = 0f; var moved = false
         // 单击展开/收起（等双击超时才执行）；双击打开 App；长按关闭悬浮窗
         var longFired = false; var lastUp = 0L
         val dbl = android.view.ViewConfiguration.getDoubleTapTimeout().toLong()
@@ -583,20 +589,26 @@ class LiveFloatService : Service() {
         }
         v.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { cancelHide(); if (peeked) unpeek(); dockAnim?.cancel(); sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false
+                MotionEvent.ACTION_DOWN -> { cancelHide(); if (peeked) unpeek(); dockAnim?.cancel(); sx = e.rawX; sy = e.rawY; moved = false
                     longFired = false; h.postDelayed(longRun, android.view.ViewConfiguration.getLongPressTimeout().toLong()); true }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - sx; val dy = e.rawY - sy
                     if (!moved && abs(dx) + abs(dy) > dp(6)) { moved = true; h.removeCallbacks(longRun) }
                     if (moved) {
-                        // 展开时整个窗口一起移动，不收起；按整个窗口尺寸夹在屏内
-                        val (w, hh) = screen(); val r = root
-                        val rw = r?.width?.takeIf { it > 0 } ?: ball.width; val rh = r?.height?.takeIf { it > 0 } ?: ball.height
-                        // 只要求悬浮球留在屏内，面板可暂时伸出屏幕；松手贴边后再整体收回屏内
-                        val bw = ball.width
-                        val minX = if (dockRight) -(rw - bw) else 0; val maxX = if (dockRight) w - rw else w - bw
-                        val nx = (ox + dx.toInt()).coerceIn(minX, maxOf(minX, maxX)); val ny = (oy + dy.toInt()).coerceIn(0, maxOf(0, hh - rh))
-                        if (nx != lp.x || ny != lp.y) { lp.x = nx; lp.y = ny; r?.let { runCatching { wm.updateViewLayout(it, lp) } } }
+                        // v2.1：ball 规范位置始终夹在安全区内（永不进导航栏/状态栏/cutout → 永远可点）；展开时整窗随 ball 平移
+                        val sa = safeArea()
+                        val bw = ball.width.takeIf { it > 0 } ?: dp(ballDp)
+                        val bh = ball.height.takeIf { it > 0 } ?: bw
+                        val nbx = (ballX + dx.toInt()).coerceIn(sa.l, maxOf(sa.l, sa.r - bw))
+                        val nby = (ballY + dy.toInt()).coerceIn(sa.t, maxOf(sa.t, sa.b - bh))
+                        if (nbx != ballX || nby != ballY) {
+                            ballX = nbx; ballY = nby
+                            val r = root
+                            if (r != null) {
+                                val (tx, ty) = targetLp()
+                                if (tx != lp.x || ty != lp.y) { lp.x = tx; lp.y = ty; runCatching { wm.updateViewLayout(r, lp) } }
+                            }
+                        }
                     }
                     true
                 }
@@ -611,15 +623,25 @@ class LiveFloatService : Service() {
                         }
                     }
                     else {
-                        // 贴边：按悬浮球中心吸到最近的左/右边
-                        val (w, _) = screen()
-                        val rw = root?.width?.takeIf { it > 0 } ?: ball.width
-                        val cx = lp.x + if (dockRight) rw - ball.width / 2 else ball.width / 2
-                        dockRight = cx > w / 2
-                        homeY = lp.y
-                        root?.gravity = if (dockRight) Gravity.END else Gravity.START
-                        Prefs.main(applicationContext).edit().putBoolean("lf_right", dockRight).putInt("lf_y", homeY).apply()
-                        root?.post { place(true) }
+                        // v2.1：松手位置决定 dock——距任一侧 ≤12% 安全区宽 = 贴边；中间区 = free（Stay 原位，含正中）
+                        val sa = safeArea()
+                        val bw = ball.width.takeIf { it > 0 } ?: dp(ballDp)
+                        val bh = ball.height.takeIf { it > 0 } ?: bw
+                        ballX = ballX.coerceIn(sa.l, maxOf(sa.l, sa.r - bw))
+                        ballY = ballY.coerceIn(sa.t, maxOf(sa.t, sa.b - bh))
+                        val cx = ballX + bw / 2
+                        val zone = (sa.w * 0.12f).toInt()
+                        dock = when {
+                            cx <= sa.l + zone -> 0
+                            cx >= sa.r - zone -> 1
+                            else -> 2
+                        }
+                        root?.gravity = when (dock) { 1 -> Gravity.END; 2 -> Gravity.CENTER_HORIZONTAL; else -> Gravity.START }
+                        Prefs.main(applicationContext).edit().putInt("lf_dock", dock).putBoolean("lf_right", dock == 1)
+                            .putInt("lf_x", ballX).putInt("lf_y", ballY).apply()
+                        // 展开中松手：按最终 ball 位置重估展开方向与 panel 高度（拖到底部→自动翻到 ball 上方）
+                        if (expanded) root?.post { fitPanelHeight(); applyExpandOrder(); place(true) }
+                        else root?.post { place(true) }
                     }
                     scheduleHide()
                     true
@@ -640,9 +662,11 @@ class LiveFloatService : Service() {
         val r = root ?: return
         if (expanded || peeked) return
         peeked = true
-        val (w, _) = screen()
-        val bw = ball.width
-        val tx = if (dockRight) w - bw / 2 else -bw / 2
+        // v2.1：半藏向安全区最近缘（露出的一半仍可点按恢复）；free dock 按 ball 中心就近决定方向
+        val sa = safeArea()
+        val bw = ball.width.takeIf { it > 0 } ?: dp(ballDp)
+        val goRight = dock == 1 || (dock == 2 && ballX + bw / 2 >= (sa.l + sa.r) / 2)
+        val tx = if (goRight) sa.r - bw / 2 else sa.l - bw / 2
         dockAnim?.cancel()
         val x0 = lp.x
         dockAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
@@ -682,24 +706,95 @@ class LiveFloatService : Service() {
         panel.visibility = if (on) View.VISIBLE else View.GONE
         panel.alpha = 0f; if (on) panel.animate().alpha(1f).setDuration(160).start()
         refresh(true)
-        root?.post { place(false) }
+        root?.post {
+            // v2.1：展开方向（上/下）+ panel 高度按可用空间封顶 + 定位——panel 永不伸出安全区；收起时复位子顺序
+            fitPanelHeight(); applyExpandOrder(); place(false)
+            // v2.1：二次遍历——首次展开时 panel 可能尚未被测高，layout traversal 后再 fit+place 一次（幂等，修 expandAbove 首展 0 高度 glitch）
+            root?.post { fitPanelHeight(); place(false) }
+        }
         scheduleHide()
     }
 
-    /** 屏幕可用尺寸（像素） */
-    private fun screen(): Pair<Int, Int> =
-        if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds.let { it.width() to it.height() }
-        else resources.displayMetrics.let { it.widthPixels to it.heightPixels }
+    /** v2.1：安全区（px）= 屏幕 bounds 减去状态栏 / 导航栏（三键或手势，随旋转换位）/ cutout。
+     *  所有 clamp（drag/snap/resize/panel 高度）都以它为界——横屏时导航栏在右侧，旧 screen()（不减 inset）
+     *  会让 ball 右贴边后沉进导航按钮下方变得不可点，这就是「只能放左边、中间放不下」的根因。 */
+    private class Sa(val l: Int, val t: Int, val r: Int, val b: Int) { val w get() = r - l; val h get() = b - t }
+    private fun safeArea(): Sa =
+        if (Build.VERSION.SDK_INT >= 30) {
+            val m = wm.currentWindowMetrics; val bd = m.bounds
+            val ins = m.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            Sa(bd.left + ins.left, bd.top + ins.top, bd.right - ins.right, bd.bottom - ins.bottom)
+        } else resources.displayMetrics.let { Sa(0, 0, it.widthPixels, it.heightPixels) }
+
+    /** v2.1：由 ball 规范位置 + dock + 展开方向派生窗口目标位置（lp.x/lp.y）；place() 与 drag 共用同一公式 */
+    private fun targetLp(): Pair<Int, Int> {
+        val sa = safeArea()
+        val bw = ball.width.takeIf { it > 0 } ?: dp(ballDp)
+        val rw = root?.width?.takeIf { it > 0 } ?: bw
+        val tx = when (dock) {
+            1 -> sa.r - rw
+            2 -> (ballX + bw / 2 - rw / 2).coerceIn(sa.l, maxOf(sa.l, sa.r - rw))
+            else -> sa.l
+        }
+        val ty = if (expanded && expandAbove) ballY - panelHeightNow() - dp(6) else ballY
+        return tx to ty
+    }
+
+    /** v2.1：panel 当前生效高度（显式高度优先，否则实测高度） */
+    private fun panelHeightNow(): Int {
+        val l = panel.layoutParams as? LinearLayout.LayoutParams
+        return l?.height?.takeIf { it > 0 } ?: panel.height.takeIf { it > 0 } ?: 0
+    }
+
+    /** v2.1：展开方向 = 哪边空间大（上>下 → panel 在 ball 上方）；panel 高度封顶到该方向可用空间，
+     *  超出部分由 bodyScroll 内滚——panel 永远不会再「沉」出屏幕（resize 后 tenggelam 的根因是旧逻辑不减 ball+安全区） */
+    private fun fitPanelHeight() {
+        val sa = safeArea()
+        val bh = ball.height.takeIf { it > 0 } ?: dp(ballDp)
+        val gap = dp(6)
+        val below = sa.b - (ballY + bh) - gap
+        val above = ballY - sa.t - gap
+        expandAbove = above > below
+        val avail = maxOf(below, above).coerceAtLeast(dp(120))
+        val prefH = Prefs.main(applicationContext).getInt("lf_panel_h", 0)
+        val contentH = panel.height
+        val target = if (prefH > 0) minOf(dp(prefH), avail) else if (contentH > avail) avail else 0
+        val l = panel.layoutParams as? LinearLayout.LayoutParams ?: return
+        val want = if (target > 0) target else ViewGroup.LayoutParams.WRAP_CONTENT
+        if (l.height != want) {
+            l.height = want; panel.layoutParams = l
+            bodyScroll?.layoutParams = scrollLp(want)
+        }
+    }
+
+    /** v2.1：root 子顺序——展开向上时 [panel, ball]，否则 [ball, panel]；只在展开/收起/拖拽松手时切换 */
+    private fun applyExpandOrder() {
+        val r = root ?: return
+        val wantFirst = if (expanded && expandAbove) panel else ball
+        if (r.getChildAt(0) === wantFirst) return
+        r.removeView(panel); r.removeView(ball)
+        if (wantFirst === panel) { r.addView(panel); r.addView(ball) } else { r.addView(ball); r.addView(panel) }
+    }
 
     private var dockAnim: android.animation.ValueAnimator? = null
-    /** 贴边 + 夹在屏幕内：靠右时整个窗口右对齐（面板往左展开），展开放不下就往上挪，收起回原位 */
+    /** v2.1：定位引擎——同步 ball 规范位置（左右 dock 贴安全区缘；free 被 clamp 时跟随 panel 中心），
+     *  再由 targetLp() 派生窗口 lp；panel 始终完整落在安全区内 */
     private fun place(animate: Boolean) {
         val r = root ?: return
-        val (w, hh) = screen()
-        val rw = if (r.width > 0) r.width else ball.width
-        val rh = if (r.height > 0) r.height else ball.height
-        val tx = if (dockRight) maxOf(0, w - rw) else 0
-        val ty = (if (expanded) homeY else homeY).coerceIn(0, maxOf(0, hh - rh))
+        val sa = safeArea()
+        val bw = ball.width.takeIf { it > 0 } ?: dp(ballDp)
+        val bh = ball.height.takeIf { it > 0 } ?: bw
+        val rw = if (r.width > 0) r.width else bw
+        ballX = when (dock) {
+            1 -> sa.r - bw
+            2 -> {
+                val t = (ballX + bw / 2 - rw / 2).coerceIn(sa.l, maxOf(sa.l, sa.r - rw))
+                t + (rw - bw) / 2
+            }
+            else -> sa.l
+        }.coerceIn(sa.l, maxOf(sa.l, sa.r - bw))
+        ballY = ballY.coerceIn(sa.t, maxOf(sa.t, sa.b - bh))
+        val (tx, ty) = targetLp()
         dockAnim?.cancel()
         if (!animate) { lp.x = tx; lp.y = ty; runCatching { wm.updateViewLayout(r, lp) }; return }
         val x0 = lp.x; val y0 = lp.y
@@ -715,15 +810,8 @@ class LiveFloatService : Service() {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         root?.post {
-            // v2 3C：旋转后重新应用高度封顶（用户未手动设高时），再重新贴边定位
-            if (Prefs.main(applicationContext).getInt("lf_panel_h", 0) <= 0 && panel.height > 0) {
-                val maxH = (screen().second * 0.78f).toInt()
-                if (maxH > 0 && panel.height > maxH) {
-                    val l = panel.layoutParams as LinearLayout.LayoutParams
-                    l.height = maxH; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(maxH)
-                }
-            }
-            place(false)
+            // v2.1：旋转后安全区变化（导航栏换边）——重算 fit / 展开方向 / 定位
+            fitPanelHeight(); applyExpandOrder(); place(false)
         }
     }
 
