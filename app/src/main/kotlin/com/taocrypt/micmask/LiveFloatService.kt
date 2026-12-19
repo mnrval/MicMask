@@ -353,8 +353,8 @@ class LiveFloatService : Service() {
         deckStop = TextView(this).apply {
             text = tr("停止"); setTextColor(V2_STOP); textSize = 13f * ps; setTypeface(Typeface.DEFAULT_BOLD)
             background = GradientDrawable().apply { setColor(0x00000000); setStroke(dp(1), V2_STOP); cornerRadius = dp(R2).toFloat() }
-            // v2.1：≥40dp 高 + ≥60dp 宽命中区（旧 ~26dp 游戏握持时指尖难中）；字居中
-            gravity = Gravity.CENTER; minHeight = dp(40); minWidth = dp(60); includeFontPadding = false
+            // v2.1b simple mode：≥48dp 高命中区（用户指定：最容易触及）+ ≥60dp 宽；字居中
+            gravity = Gravity.CENTER; minHeight = dp(48); minWidth = dp(60); includeFontPadding = false
             setPadding(sdp(12), sdp(8), sdp(12), sdp(8)); alpha = 0.35f
             setOnClickListener {
                 cancelHide()
@@ -373,8 +373,8 @@ class LiveFloatService : Service() {
             text = "LOOP"; setTextColor(V2_SUB); textSize = 12f * ps; setTypeface(Typeface.DEFAULT_BOLD)
             gravity = Gravity.CENTER; includeFontPadding = false
             background = GradientDrawable().apply { setColor(0x00000000); cornerRadius = dp(R2).toFloat(); setStroke(dp(1), V2_STROKE) }
-            // v2.1：≥40dp 高 + ≥58dp 宽命中区（与 STOP 同排同高，单手盲触不跑偏）
-            minHeight = dp(40); minWidth = dp(58)
+            // v2.1b simple mode：≥48dp 高命中区（与 STOP 同排同高，单手盲触不跑偏）+ ≥58dp 宽
+            minHeight = dp(48); minWidth = dp(58)
             setPadding(sdp(10), sdp(8), sdp(10), sdp(8))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sdp(6) }
             setOnClickListener { cancelHide(); toggleLoop() }
