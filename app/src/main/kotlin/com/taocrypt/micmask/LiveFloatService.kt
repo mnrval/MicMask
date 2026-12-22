@@ -210,9 +210,11 @@ class LiveFloatService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = p.getInt("lf_x", dp(8)); y = p.getInt("lf_y", dp(200)) }
 
-        dockRight = p.getBoolean("lf_right", false); homeY = lp.y
-        ballDp = p.getInt("lf_ball_dp", 45).coerceIn(32, 80); ballAlpha = p.getFloat("lf_ball_alpha", 0.9f).coerceIn(0.2f, 1f)
-        ps = p.getFloat("lf_panel_scale", 0.85f).coerceIn(0.7f, 1.5f); panelAlpha = p.getFloat("lf_panel_alpha", 1f).coerceIn(0.3f, 1f)
+        // v2.2 comfort pack（hanya default first-run——prefs tersimpan user tidak ditimpa）：
+        // dock kanan default（panel membentang ke zona ibu jari, analog kiri bersih）+ ball 52dp + skala konten 1.0
+        dockRight = p.getBoolean("lf_right", true); homeY = lp.y
+        ballDp = p.getInt("lf_ball_dp", 52).coerceIn(32, 80); ballAlpha = p.getFloat("lf_ball_alpha", 0.9f).coerceIn(0.2f, 1f)
+        ps = p.getFloat("lf_panel_scale", 1.0f).coerceIn(0.7f, 1.5f); panelAlpha = p.getFloat("lf_panel_alpha", 1f).coerceIn(0.3f, 1f)
         lfFilter = p.getInt("lf_filter", 0).coerceIn(0, 3)
         lfCols = if (p.getInt("lf_grid_cols", 3) == 4) 4 else 3
         pinOn = p.getBoolean("lf_pin", false)
@@ -462,8 +464,9 @@ class LiveFloatService : Service() {
         if (resizing || Prefs.main(applicationContext).getInt("lf_panel_w", 0) > 0) return
         val p = panel.layoutParams as? LinearLayout.LayoutParams ?: return
         modeRow.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        val want = minOf(maxOf(dp(268), modeRow.measuredWidth + panel.paddingLeft + panel.paddingRight), screen().first - dp(8))
-        val base = minOf(dp(268), screen().first - dp(8))
+        // v2.2 comfort pack：default lebar 268→300dp（pad grid lebih lebar, nama sound tidak cepat terpotong）
+        val want = minOf(maxOf(dp(300), modeRow.measuredWidth + panel.paddingLeft + panel.paddingRight), screen().first - dp(8))
+        val base = minOf(dp(300), screen().first - dp(8))
         val target = maxOf(base, want)
         if (p.width != target) { p.width = target; panel.layoutParams = p; root?.post { place(true) } }
     }
@@ -476,7 +479,7 @@ class LiveFloatService : Service() {
     /** 右下角缩放柄：长按后拖动缩放控制窗，松手保存 */
     private var bodyScroll: android.widget.ScrollView? = null
     /** 控制窗宽高（px）：宽默认 268dp，高 0 = 随内容 */
-    private fun panelW() = Prefs.main(applicationContext).getInt("lf_panel_w", 268).let { minOf(dp(it), screen().first - dp(8)) }
+    private fun panelW() = Prefs.main(applicationContext).getInt("lf_panel_w", 300).let { minOf(dp(it), screen().first - dp(8)) }
     private fun panelH() = Prefs.main(applicationContext).getInt("lf_panel_h", 0).let { if (it <= 0) ViewGroup.LayoutParams.WRAP_CONTENT else minOf(dp(it), screen().second - dp(80)) }
     private fun scrollLp(ph: Int) = if (ph == ViewGroup.LayoutParams.WRAP_CONTENT) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(-1, 0, 1f)
 
