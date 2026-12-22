@@ -155,6 +155,8 @@ class LiveRvc(private val open0: (String) -> Any?) {
         const val FORMANT_PSOLA = 0
         const val FORMANT_ENV = 1
         fun formantAlgoLabel(a: Int) = if (a == FORMANT_ENV) "包络（实验）" else "PSOLA"
+        /** MeanVC2 高频补全下发值（TX_LIVE_TUNE）的日志名 */
+        fun bweModeLabel(m: Int) = when (m) { 0 -> "关"; 1 -> "自动"; 2 -> "LavaSR"; 3 -> "NovaSR"; else -> "未下发（旧版 App）" }
         const val FUSED_NEON_FLAG = 16
         val NETG_FILES = ModelStore.LIVE_NETG_ALL
         const val SR = 48000
@@ -750,9 +752,18 @@ class LiveRvc(private val open0: (String) -> Any?) {
     // ---------------------------------------------------------------- MeanVC2（feat/meanvc2 P1）
     /** 声纹音色（shell 收到 mv2_voice.emb）时由 [MeanVc2Live] 代管推理；RVC 音色时为 null */
     private var mv2: MeanVc2Live? = null
+    /** 录播转换（App 进程）用的高频补全文件；null = 关。由调用方（MainViewModel）按设置填 */
+    @Volatile var bweOffline: BweSr.OfflineFiles? = null
     /** 当前送来的是声纹音色 */
     val mv2Voice: Boolean get() = open0(MeanVc2Stream.SHELL_EMB) is File
     val mv2Active: Boolean get() = mv2?.loaded == true
+
+    /**
+     * MeanVC2 高频补全开关 / 引擎（InjectorService 从 TX_LIVE_TUNE 读到后设置）：0 关 1 自动 2 LavaSR 3 NovaSR，-1 = 旧版 App 没传。
+     * 变声中设置即转给 [MeanVc2Live.bweMode]，推理线程下一块切换。
+     */
+    @Volatile var bweMode: Int = -1
+        set(v) { field = v; mv2?.bweMode = v }
 
     private fun mv2Load(onLog: (String) -> Unit) {
         // RVC 合成器先关掉省内存（HuBERT / 音高留着，切回 RVC 音色时只重载合成器）
@@ -763,6 +774,9 @@ class LiveRvc(private val open0: (String) -> Any?) {
             L.i("live 切到 MeanVC2 声纹音色：关闭 RVC 合成器")
         }
         val m = mv2 ?: MeanVc2Live(2).also { mv2 = it }
+        // 高频补全（默认关）：App 下载过就送 mv2_sr_*（收到哪个就能用哪个），开关 / 引擎看 bweMode
+        m.bweFiles = (open0(BweSr.SHELL_LAVA) as? File) to (open0(BweSr.SHELL_NOVA) as? File)
+        m.bweMode = bweMode
         m.load({ g -> MeanVc2Stream.SHELL[g]?.let { open0(it) as? File } }, open0(MeanVc2Stream.SHELL_EMB) as File, onLog)
         // 注入服务的预缓冲 = 回调值 + 80 ms → 开播量 MeanVc2Live.PRIME_MS（P1 断流修复：200 → 300 ms）
         onConfig?.invoke(MeanVc2Live.PRIME_MS - 80)
@@ -1524,7 +1538,7 @@ class LiveRvc(private val open0: (String) -> Any?) {
      */
     fun offline(pcm48: ShortArray, progress: (Float) -> Unit): ShortArray {
         // 声纹音色（MeanVC2）：引擎不同，走 MeanVc2Live 的离线路径（以前直接落到 RVC 分支，报「缺流式合成器模型」）
-        mv2?.takeIf { it.loaded && mv2Voice }?.let { m -> check(!running) { "推理运行中不能录播转换" }; return m.offline(pcm48, semis, progress) }
+        mv2?.takeIf { it.loaded && mv2Voice }?.let { m -> check(!running) { "推理运行中不能录播转换" }; return m.offline(pcm48, semis, progress, bweOffline) }
         val tail = SR                                     // 末尾补 1 s 静音，把流水线里的块冲出来
         val total = pcm48.size + tail
         val out = java.io.ByteArrayOutputStream(total * 2)

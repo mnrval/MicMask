@@ -1159,6 +1159,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         e.rmsFollow = aiRms(); e.formant = aiFormant(); e.formantAlgo = aiFormantAlgo()
                         if (e.phaseLock != aiPhaseLock()) { e.phaseLock = aiPhaseLock(); e.release() }
                         e.semis = prefs.getFloat("ai_semis", 0f)
+                        // 高频补全（默认关）：声纹音色录播转换时整段补到 48 kHz 全频带
+                        e.bweOffline = if (ModelStore.isMv2(ctx, voice)) BweSr.offlineFiles(ctx) else null
                         _state.value = _state.value.copy(clipStage = tr("加载模型"))
                         e.load({ m -> _state.value = _state.value.copy(clipStage = m) })
                         _state.value = _state.value.copy(clipStage = tr("AI 变声"))
@@ -1534,6 +1536,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             aiTier = prefs.getInt("ai_tier", 0), aiGate = migrateGate(),
             aiFeatTh = prefs.getInt("ai_feat_th", 3), aiSynTh = prefs.getInt("ai_syn_th", 4), showLatNum = prefs.getBoolean(KEY_SHOW_LAT_NUM, true))
         syncTune()
+        com.taocrypt.micmask.inject.MicInjector.monVol = monVolume()
     }
     /** alpha.6：默认门限 -50 → -60，上限 -40。旧默认 -50 跟着改；高于 -40 的压到 -40（只迁移一次） */
     private fun migrateGate(): Float {
@@ -1560,6 +1563,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneMic = aiMic()
         inj.tuneBtLazy = btLazy()
         inj.tuneFirstSpeechGuard = aiFirstSpeechGuard()
+        inj.tuneBwe = BweSr.liveMode(ctx)
         inj.tuneAec = aecMode()
         inj.tuneCallRecycle = callRecycle()
         syncVp()
@@ -1963,6 +1967,91 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * MeanVC2 文件，先弹「没有启用官方模型仓库」提示；用户点「仍然下载」后本进程不再拦，并重新执行 [retry]。
      * [kind] = DownloadNetHint.IMPORT_*（0 = 不给手动导入）；[topic] = DownloadNetHint.TOPIC_*（提示里资源下载页的锚点，见 ResourcePage.anchors；kind 非 0 时为 meanvc2-base）。返回 true = 已拦下
      */
+    // ---------------------------------------------------------------- 高频补全（变声页 AI「高级 → 实验功能」，只在 MeanVC2 音色时显示，默认关）
+    /**
+     * 开关 / 引擎改了：更新下发值，变声中立即经 TX_LIVE_TUNE 推给 shell（MeanVc2Live 下一块切换）。精度不推：shell 只有已拷贝的那份 LavaSR，下次开始变声生效
+     */
+    private fun bwePush() {
+        val m = BweSr.liveMode(ctx)
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        if (m == inj.tuneBwe) return
+        inj.tuneBwe = m
+        if (_state.value.liveOn) { L.i("UI 高频补全：变声中下发 ${com.taocrypt.micmask.LiveRvc.bweModeLabel(m)}"); Thread { inj.pushTune() }.start() }
+    }
+    fun bweOn() = BweSr.on(ctx)
+    fun bweEngine() = BweSr.engine(ctx).ordinal
+    fun bwePrec() = BweSr.prec(ctx).ordinal
+    /** 开关弹窗：[sets] 要下载的集合（空 = 模型已齐），[bytes] 实际大小（仓库清单）或估计值（[estimated]），[err] 取不到时的原因 */
+    class BweAsk(val sets: List<String>, val bytes: Long?, val estimated: Boolean, val err: String?, val turnOn: Boolean)
+    val bweAsk = MutableStateFlow<BweAsk?>(null)
+    /** 下载进度说明（null = 没在下） */
+    val bweStage = MutableStateFlow<String?>(null)
+    val bweGen = androidx.compose.runtime.mutableIntStateOf(0)
+    @Volatile private var bweCancel = false
+
+    /** 准备弹窗：取仓库里这几个集合的实际大小，取不到用估计值 */
+    private fun bwePrepareAsk(turnOn: Boolean) {
+        val sets = BweSr.missingSets(ctx)
+        if (sets.isEmpty()) { bweAsk.value = BweAsk(sets, 0L, false, null, turnOn); return }
+        bweAsk.value = BweAsk(sets, null, false, null, turnOn)
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = runCatching { MeanVc2Store.setsBytes(mvxRepos(), sets) }
+            r.exceptionOrNull()?.let { L.w("高频补全：取模型大小失败（${it.message}），弹窗写估计值") }
+            val ask = r.getOrNull()?.let { BweAsk(sets, it, false, null, turnOn) }
+                ?: BweAsk(sets, sets.sumOf { BweSr.EST_BYTES[it] ?: 0L }, true, r.exceptionOrNull()?.message, turnOn)
+            if (bweAsk.value?.sets == sets) bweAsk.value = ask
+        }
+    }
+
+    fun setBweOn(v: Boolean) {
+        if (!v) { BweSr.setOn(ctx, false); bweGen.intValue++; bwePush(); return }
+        // 12-20：弹窗只在首次下载模型时显示。所需集合都已下载且下载时校验通过（.ok_<集合>.json 记录的路径 / 大小对得上）就直接打开、不弹窗
+        if (BweSr.missingSets(ctx).isEmpty()) { L.i("UI 高频补全：所需模型已下载，直接打开（不弹窗）"); BweSr.setOn(ctx, true); bweGen.intValue++; bwePush(); return }
+        bwePrepareAsk(true)
+    }
+    fun setBweEngine(i: Int) {
+        BweSr.setEngine(ctx, BweSr.Engine.entries[i.coerceIn(0, 2)]); bweGen.intValue++; bwePush()
+        if (BweSr.on(ctx) && BweSr.missingSets(ctx).isNotEmpty()) bwePrepareAsk(false)
+    }
+    fun setBwePrec(i: Int) {
+        BweSr.setPrec(ctx, BweSr.Prec.entries[i.coerceIn(0, 2)]); bweGen.intValue++
+        if (_state.value.liveOn) L.i("UI 高频补全精度：变声中修改，下次开始变声生效（shell 里只有本次拷贝的那份 LavaSR）")
+        if (BweSr.on(ctx) && BweSr.missingSets(ctx).isNotEmpty()) bwePrepareAsk(false)
+    }
+    fun bweAskDismiss() { bweAsk.value = null }
+    /** 弹窗确认：模型已齐直接打开；否则下载（成功后打开） */
+    fun bweAskConfirm() {
+        val ask = bweAsk.value ?: return
+        bweAsk.value = null
+        if (ask.sets.isEmpty()) { BweSr.setOn(ctx, true); bweGen.intValue++; bwePush(); return }
+        if (bweStage.value != null) return
+        if (noRepoBlock("高频补全模型", com.taocrypt.micmask.repo.DownloadNetHint.IMPORT_MV2) { bwePrepareAsk(ask.turnOn) }) return
+        bweCancel = false
+        viewModelScope.launch(Dispatchers.IO) {
+            com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("高频补全模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_MV2)
+            try {
+                bweStage.value = tr("准备下载…")
+                MeanVc2Store.downloadSr(ctx, mvxRepos(), ask.sets) { p, f ->
+                    if (bweCancel) throw java.util.concurrent.CancellationException(tr("已取消"))
+                    bweStage.value = tr("下载高频补全模型 {0}%", (p * 100).toInt()); com.taocrypt.micmask.repo.DownloadService.progress(ctx, p, f)
+                }
+                L.i("高频补全：模型下载完成（${ask.sets.joinToString()}）")
+                if (ask.turnOn) BweSr.setOn(ctx, true)
+                bwePush()
+                toast(tr("高频补全模型已下载"))
+            } catch (t: Throwable) {
+                L.e("高频补全：模型下载失败", t)
+                toast(tr("高频补全模型下载失败：{0}", t.message ?: t.javaClass.simpleName) + dlNetNote(t))
+            } finally {
+                com.taocrypt.micmask.repo.DownloadService.stop(ctx); bweStage.value = null
+                withContext(Dispatchers.Main) { bweGen.intValue++ }
+            }
+        }
+    }
+    fun bweCancelDownload() { bweCancel = true }
+    fun bweModelBytes() = MeanVc2Store.srBytes(ctx)
+    fun bweDelete() { if (bweStage.value != null) return; MeanVc2Store.deleteSr(ctx); BweSr.setOn(ctx, false); bweGen.intValue++; bwePush() }
+
     private fun noRepoBlock(what: String, kind: Int = 0, topic: Int = com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_GENERIC, retry: () -> Unit = {}): Boolean {
         val st = com.taocrypt.micmask.repo.RepoGate.check(mvxRepos())
         if (!com.taocrypt.micmask.repo.RepoGate.blocks(st, noOfficialAck)) return false
@@ -2139,12 +2228,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             else -> L.w("快捷录音：未知调用方 ${r.target}")
         }
     }
-    fun mvxDiscard() { mvxPreviewStop(); mvxResult.value = null; mvxMsg.value = null }
+    fun mvxDiscard() { mvxPreviewStop(); mvxResult.value = null; mvxMsg.value = null; mvxPrevHasBwe.value = false }
     // ---- P3 试听：内置男声前约 6 s + 0.5 s 静音，用刚提取的声纹在 App 进程非实时转换一遍再播放
     /** 试听状态：0 空闲，1 生成中（含下载 MeanVC2 模型），2 播放中 */
     val mvxPreview = kotlinx.coroutines.flow.MutableStateFlow(0)
     @Volatile private var mvxPrevFor: Mv2Extracted? = null
     private fun mvxPrevFile() = File(ctx.cacheDir, "meanvc2-preview.wav")
+    /** 高频补全版试听（48 kHz）；高频补全关或没模型时不生成 */
+    private fun mvxPrevBweFile() = File(ctx.cacheDir, "meanvc2-preview-bwe48.wav")
+    /** 试听对听：true = 播高频补全版，false = 播原版（16 kHz）；只在高频补全版存在时有意义 */
+    val mvxPrevBwe = kotlinx.coroutines.flow.MutableStateFlow(true)
+    /** 当前试听有高频补全版（可对听） */
+    val mvxPrevHasBwe = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** 对听开关：播放中切换就从头播另一版 */
+    fun mvxPreviewAb(bweOn: Boolean) {
+        if (mvxPrevBwe.value == bweOn) return
+        mvxPrevBwe.value = bweOn
+        L.i("提取声纹：试听对听 → ${if (bweOn) "高频补全版" else "原版"}")
+        if (mvxPreview.value == 2) { VoicePreviewPlayer.stop(); mvxPreview.value = 0; mvxPreviewToggle() }
+    }
     fun mvxPreviewStop() {
         VoicePreviewPlayer.stop()
         if (mvxPreview.value == 2) mvxPreview.value = 0
@@ -2162,7 +2264,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val f = mvxPrevFile()
-                if (mvxPrevFor !== r || !f.isFile) {
+                val fb = mvxPrevBweFile()
+                val bweFiles = BweSr.offlineFiles(ctx)
+                if (mvxPrevFor !== r || !f.isFile || (bweFiles != null) != fb.isFile) {
                     if (!MeanVc2Store.ready(ctx)) {
                         com.taocrypt.micmask.repo.DownloadService.start(ctx, tr("MeanVC2 模型"), com.taocrypt.micmask.repo.DownloadNetHint.TOPIC_MV2)
                         try {
@@ -2179,23 +2283,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
                     val t0 = System.nanoTime()
                     val out = java.io.ByteArrayOutputStream(src.size * 2)
+                    val y16 = ArrayList<FloatArray>()
                     MeanVc2Stream.load(MeanVc2Store.dir(ctx), threads).use { s ->
                         s.setTarget(r.emb)
                         var i = 0
                         while (i < src.size) {
                             if (mvxLive()) throw IllegalStateException(tr("正在实时变声，试听会抢 CPU，请先停止变声"))
                             val n = minOf(MeanVc2Stream.CHUNK, src.size - i)
-                            for (v in s.process(src.copyOfRange(i, i + n))) { val x = (v.coerceIn(-1f, 1f) * 32767).toInt(); out.write(x and 0xff); out.write((x shr 8) and 0xff) }
+                            val y = s.process(src.copyOfRange(i, i + n)); y16 += y
+                            for (v in y) { val x = (v.coerceIn(-1f, 1f) * 32767).toInt(); out.write(x and 0xff); out.write((x shr 8) and 0xff) }
                             i += n
                         }
                     }
                     MeanVc2Clip.writeWav(f, out.toByteArray())
-                    mvxPrevFor = r
                     L.i("提取声纹：试听已生成 ${out.size() / 2 * 1000L / sr}ms，用时 ${(System.nanoTime() - t0) / 1_000_000}ms（$threads 线程）")
+                    // 高频补全开：同一段再整段补到 48 kHz，另存一份供对听
+                    fb.delete()
+                    if (bweFiles != null) {
+                        mvxStage.value = tr("正在生成高频补全版…")
+                        val t1 = System.nanoTime()
+                        val all = FloatArray(y16.sumOf { it.size }).also { a -> var w = 0; for (c in y16) { System.arraycopy(c, 0, a, w, c.size); w += c.size } }
+                        val y48 = BweSr.open(bweFiles.lava, bweFiles.nova).use { m -> BweSr.process(all, m) }
+                        val b = java.io.ByteArrayOutputStream(y48.size * 2)
+                        for (v in y48) { val x = (v.coerceIn(-1f, 1f) * 32767).toInt(); b.write(x and 0xff); b.write((x shr 8) and 0xff) }
+                        MeanVc2Clip.writeWav(fb, b.toByteArray(), 48000)
+                        L.i("提取声纹：高频补全版试听已生成（$bweFiles）48 kHz ${y48.size * 1000L / 48000}ms，用时 ${(System.nanoTime() - t1) / 1_000_000}ms")
+                    }
+                    mvxPrevFor = r
                 }
+                mvxPrevHasBwe.value = fb.isFile
+                val play = if (fb.isFile && mvxPrevBwe.value) fb else f
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     if (mvxResult.value !== r) { mvxPreview.value = 0; return@withContext }
-                    VoicePreviewPlayer.play(f, onEnd = { mvxPreview.value = 0 }, onError = { e -> mvxPreview.value = 0; mvxMsg.value = tr("试听播放失败：{0}", e) })
+                    VoicePreviewPlayer.play(play, onEnd = { mvxPreview.value = 0 }, onError = { e -> mvxPreview.value = 0; mvxMsg.value = tr("试听播放失败：{0}", e) })
                     mvxPreview.value = 2
                 }
             } catch (t: Throwable) {
@@ -2378,6 +2498,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun indexCapMaxV2(): Int = IndexConvert.maxKeepV2()
     /** 当前音色是 MeanVC2 声纹音色（P3：界面据此隐藏只对 RVC 有效的项） */
     fun liveVoiceMv2(): Boolean = ModelStore.currentVoice(ctx)?.let { ModelStore.isMv2(ctx, it) } == true
+    /** 当前选的是 RVC 音色（有当前音色且不是 MeanVC2 声纹音色）；「延迟太高？」的「试试 MeanVC2」用 */
+    fun liveVoiceIsRvc(): Boolean = ModelStore.currentVoice(ctx)?.let { !ModelStore.isMv2(ctx, it) } == true
     fun voiceHasIndex(): Boolean = ModelStore.currentVoice(ctx)?.let { ModelStore.hasIndex(ctx, it) } == true
     /** AI 实时高级参数；运行中会推给注入进程（档位/线程变了会重载模型，约停顿 1~3 秒） */
     fun setAiTune(tier: Int = _state.value.aiTier, gate: Float = _state.value.aiGate, feat: Int = _state.value.aiFeatTh, syn: Int = _state.value.aiSynTh) {
@@ -2527,6 +2649,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
         prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()
         com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
+        // 高频补全（实验功能里，MeanVC2）：关、引擎与精度回到「自动」；已下载的模型保留。开关 / 引擎经 bwePush 即时下发，精度下次开始变声生效
+        BweSr.setOn(ctx, false); BweSr.setEngine(ctx, BweSr.Engine.AUTO); BweSr.setPrec(ctx, BweSr.Prec.AUTO); bweGen.intValue++; bwePush()
         // 当前音色的音色参数（纯逻辑见 VoiceCfg.resetStore）
         val voice = ModelStore.currentVoice(ctx)
         // 总开关关着：只恢复全局这一套音色参数，每音色配置不读不写（不清除、不存回）
@@ -3045,8 +3169,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setLiveMonitor(on: Boolean) {
         _state.value = _state.value.copy(liveMonitor = on)
         prefs.edit().putBoolean("monitor", on).apply()
+        com.taocrypt.micmask.inject.MicInjector.monVol = monVolume()
         com.taocrypt.micmask.inject.MicInjector.setMonitor(on)
-        L.i("UI 耳返 → $on")
+        L.i("UI 耳返 → $on" + if (on) " 耳返音量=${Math.round(monVolume() * 100)}%" else "")
+    }
+
+    /** 耳返音量 0..1（默认 1 = 100%）：持久化在 monitor_vol；不属于任何「恢复默认」 */
+    fun monVolume(): Float = prefs.getFloat("monitor_vol", 1f).coerceIn(0f, 1f)
+    private var monVolSentMs = 0L
+    /** 拖动中：保存并节流下发（约 100 ms 一次）；松手由 [commitMonVolume] 补发最终值 */
+    fun setMonVolume(v: Float) {
+        val x = v.coerceIn(0f, 1f)
+        prefs.edit().putFloat("monitor_vol", x).apply()
+        com.taocrypt.micmask.inject.MicInjector.monVol = x
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - monVolSentMs >= 100L) { monVolSentMs = now; com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(x) }
+    }
+    fun commitMonVolume() {
+        val x = monVolume()
+        monVolSentMs = android.os.SystemClock.elapsedRealtime()
+        com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(x)
+        L.i("UI 耳返音量=${Math.round(x * 100)}%")
     }
 
     /** 录制预览：录 [sec] 秒变声结果，录完自动在本机回放（需实时变声在运行） */
@@ -3764,12 +3907,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteVoice(v: String) {
         if (com.taocrypt.micmask.inject.MicInjector.liveOn) { _state.value = _state.value.copy(toast = tr("先停止实时变声再删除")); return }
+        val label = ModelStore.voiceLabel(ctx, v)  // 删除会清掉别名，先取显示名
         val n = ModelStore.deleteVoice(ctx, v)
         if (vcfgHas(v)) prefs.edit().remove(VoiceCfg.key(v)).apply()
         L.i("UI 删除音色 $v（$n 个文件，单独配置已清除）")
         refreshModels()
         vcfgEnsure()
-        _state.value = _state.value.copy(toast = tr("已删除 {0}", ModelStore.voiceLabel(v)))
+        _state.value = _state.value.copy(toast = tr("已删除 {0}", label))
     }
 
     /** 白名单：已选条目集合（存成逗号分隔，沿用注入目标字段）；round5 起条目是「包名@userId」，旧配置的纯包名 = 主空间 + 所有分身（见 TargetSpec） */
@@ -3883,7 +4027,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 2.1.1-alpha.10 起 shell 热切换：旧音色一直出声到新合成器就绪，交叉淡化换上（不断流）；NPU/NEON 声码器之后在后台换上。
         // 状态行等引擎真正用新音色跑起来（引擎代数 gen 增加）后才换成新音色和它的测速
         voiceSwitching = true
-        val label = ModelStore.voiceLabel(v)
+        val label = ModelStore.voiceLabel(ctx, v)
         _state.value = _state.value.copy(voicePending = v, toast = tr("切换到 {0}…", label))
         viewModelScope.launch(Dispatchers.IO) {
             var msg: String? = null

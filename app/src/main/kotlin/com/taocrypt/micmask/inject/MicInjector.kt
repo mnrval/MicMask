@@ -1107,12 +1107,12 @@ object MicInjector {
                     kv["bench"]?.takeIf { it.isNotEmpty() && it != lastBench }?.let { b -> lastBench = b; onBench?.invoke(b) }
                     perfOf(kv)
                     main.post { status((modeLabel ?: if (external) tr("AI 变声") else tr("普通变声")) + (if (kv["sink"] == "shm") tr(" · 进程内供音") else "") + tr(" · 麦电平 {0} · 目标在录={1} · 缓冲 {2} ms · 断流 {3}", kv["live"], kv["recs"], (kv["outBuf"]?.toIntOrNull() ?: 0) / 48, kv["under"]) + (kv["eng"]?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: statusExtra?.invoke()?.let { " · $it" } ?: "") +
-                        // shell 侧 micHint 原文（供 i18n_check）：tr("没有收到麦克风数据，正在重建录音") tr("采集到的是纯静音（麦克风可能被系统静音或被占用）") tr("麦克风被系统静音（其他应用可能占用了录音）") tr("通话占用了降噪录音，已自动改用原始麦克风") tr("麦克风只录到静音，正在换录音方式") tr("麦克风只录到静音：请检查系统的麦克风权限/隐私开关，或在设置里换录音方式")
+                        // shell 侧 micHint 原文（供 i18n_check）：tr("没有收到麦克风数据，正在重建录音") tr("麦克风被系统静音，采集到的是纯静音") tr("目标应用在录音，但采集到的一直是纯静音") tr("麦克风被系统静音") tr("通话占用了降噪录音，已自动改用原始麦克风") tr("麦克风只录到静音，正在换录音方式") tr("麦克风只录到静音：请检查系统的麦克风权限/隐私开关，或在设置里换录音方式")
                         // alpha.18 换源提示：tr("目标被系统静音，已切换方案：原始麦克风 + 无障碍登记") tr("目标被系统静音，已切换方案：无障碍录音") tr("目标被系统静音，已切换方案：未处理录音 + 无障碍登记") tr("目标被系统静音，已切换方案：原始麦克风") tr("目标仍被系统静音：已试过的录音方式都无法解除") tr("本机录音被路由进注入通道，已改用原始麦克风")
                         // round11（alpha.23）：tr("蓝牙耳机麦没有声音，正在重建") tr("蓝牙耳机麦没有声音（系统没建立通话链路），已改用手机麦")
                         // round9（alpha.21）：tr("此机系统录音机在本机开麦时会被系统静音，请用传音（电脑发送变声、手机只接收注入）") tr("此应用在本机开麦时会被系统静音（换录音方式无效），请用传音（电脑发送变声、手机只接收注入）")
                         (if (sinkNow == "shm") zygModuleMismatch?.let { "\n⚠ $it" } ?: "" else "") +
-                        (kv["mic"]?.takeIf { it.isNotEmpty() }?.let { "\n⚠ " + if (it.startsWith(InjectorService.ZYG_HINT_PREFIX)) tr("{0} 在录音但没有接入进程内供音：需重启这些应用（设置›进程内供音目标应用 可一键重启）", it.removePrefix(InjectorService.ZYG_HINT_PREFIX)) else tr(it) + (if (it.contains("请用传音")) tr("（若是误判，如换了耳机 / 升级了系统：设置›其他›重置换源）") else "") } ?: "") +
+                        (kv["mic"]?.takeIf { it.isNotEmpty() }?.let { (if (MicZeroHint.noWarn(it)) "\n" else "\n⚠ ") + if (it.startsWith(InjectorService.ZYG_HINT_PREFIX)) tr("{0} 在录音但没有接入进程内供音：需重启这些应用（设置›进程内供音目标应用 可一键重启）", it.removePrefix(InjectorService.ZYG_HINT_PREFIX)) else tr(it) + (if (it.contains("请用传音")) tr("（若是误判，如换了耳机 / 升级了系统：设置›其他›重置换源）") else "") } ?: "") +
                         // shell 侧 note 原文（2.1.1-alpha.6，供 i18n_check）：tr("注入通道不再取声音（可能被游戏或系统接管），正在重建") tr("声纹聚焦：本机性能不足，已降级") tr("此音色缺标准档（0.3 s）模型，已按 0.5 s 块长运行，延迟偏高；可重新下载该音色") tr("此音色缺省电档（0.5 s）模型，已按标准档运行")
                         (kv["note"]?.takeIf { it.isNotEmpty() }?.let { "\n⚠ " + tr(it) } ?: "")) }
                     Thread.sleep(300)
@@ -1516,6 +1516,8 @@ object MicInjector {
     @Volatile var tuneBtLazy = false
     /** 首句缓冲保护（PR #9，实验，默认关；只对骁龙生效） */
     @Volatile var tuneFirstSpeechGuard = false
+    /** MeanVC2 高频补全开关 / 引擎（BweSr.liveMode：0 关 1 自动 2 LavaSR 3 NovaSR），变声中改了经 pushTune 实时下发 */
+    @Volatile var tuneBwe = 0
     private fun writeTune(d: android.os.Parcel, tier: Int = tuneTier, voc: Int = tuneVoc, feat: Int = tuneFeat, syn: Int = tuneSyn) { d.writeInt(tier); d.writeFloat(tuneGate); d.writeInt(feat); d.writeInt(syn); d.writeInt(if (tunePin) 1 else 0); d.writeFloat(tuneIdx); d.writeInt(voc); d.writeFloat(tuneRms); d.writeFloat(tuneFormant); d.writeInt(if (tunePl) 1 else 0); d.writeInt(if (tuneDnIn) 1 else 0); d.writeInt(if (tuneDnOut) 1 else 0); d.writeInt(tuneMic)
         // 声纹门限（追加在末尾，旧版 shell 读到 tuneMic 就停，兼容）
         val e = tuneVpEmb
@@ -1538,6 +1540,8 @@ object MicInjector {
         d.writeInt(tuneFormantAlgo)
         // 首句缓冲保护（PR #9，实验）：追加在共振峰算法之后；旧版 shell 读完共振峰算法就停，忽略此字段（= 关）
         d.writeInt(if (tuneFirstSpeechGuard) 1 else 0)
+        // MeanVC2 高频补全开关 / 引擎：追加在首句缓冲保护之后；旧版 shell 读完首句缓冲保护就停，忽略此字段（按送到的模型文件走）
+        d.writeInt(tuneBwe)
     }
     /** 变声中录入声纹门限的进度 / 结果（TX_VP_ENROLL 应答）；state 见 InjectorService.TX_VP_ENROLL */
     class VpEnroll(val state: Int, val sec: Int, val levelDb: Float, val err: Int, val detail: String,
@@ -1616,9 +1620,20 @@ object MicInjector {
         return null
     }
 
+    /** 耳返音量 0..1（App 从 prefs monitor_vol 同步过来）；打开耳返后随即下发一次 */
+    @Volatile var monVol = 1f
+
     fun setMonitor(on: Boolean) {
         if (!liveOn) return
         runCatching { call(InjectorService.TX_LIVE_MONITOR, { it.writeInt(if (on) 1 else 0) }) { } }
+        if (on) setMonitorVolume(monVol)
+    }
+
+    /** 耳返音量：独立事务 TX_LIVE_MONVOL（float 0..1），不复用 TX_LIVE_MONITOR（避免误开 / 误关耳返）。旧注入服务不认识时忽略 */
+    fun setMonitorVolume(v: Float) {
+        monVol = v.coerceIn(0f, 1f)
+        if (!liveOn) return
+        runCatching { call(InjectorService.TX_LIVE_MONVOL, { it.writeFloat(monVol) }) { } }
     }
 
     /** 返回 [尾巴 ms, 回放时长 ms]（只有 sec=0 有意义）；旧版 shell 服务不回包时读到 0 */

@@ -84,6 +84,49 @@ object MeanVc2Store {
         throw java.io.IOException(errs.joinToString("；"))
     }
 
+    // ---------------------------------------------------------------- 高频补全（BweSr）：sr_lavasr_fp16 / sr_lavasr_int8 / sr_novasr
+    private fun srMeta(ctx: Context, set: String) = File(dir(ctx), ".ok_$set.json")
+
+    /** 集合 [set] 的文件（上次校验通过时记录的路径与大小都对上）；没下好返回 null */
+    fun srFile(ctx: Context, set: String): File? {
+        val m = runCatching { JSONObject(srMeta(ctx, set).readText()) }.getOrNull() ?: return null
+        val keys = m.keys().asSequence().toList()
+        if (keys.isEmpty() || !keys.all { k -> File(dir(ctx), k).let { it.isFile && it.length() == m.optLong(k, -1) } }) return null
+        return keys.firstOrNull { it.endsWith(".onnx") }?.let { File(dir(ctx), it) }
+    }
+
+    fun srReady(ctx: Context, set: String) = srFile(ctx, set) != null
+
+    /** 已下载的高频补全模型占用（字节） */
+    fun srBytes(ctx: Context): Long = File(dir(ctx), "sr").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    fun deleteSr(ctx: Context) {
+        listOf(BweSr.SET_FP16, BweSr.SET_INT8, BweSr.SET_NOVA).forEach { srMeta(ctx, it).delete() }
+        File(dir(ctx), "sr").let { d -> d.listFiles()?.forEach { f -> if (f.isFile) OrtLoad.dropCache(f) }; d.deleteRecursively() }
+        L.i("高频补全：已删除模型")
+    }
+
+    /** 仓库清单里这几个集合的总大小（字节），给开关弹窗显示实际大小；取不到抛异常 */
+    fun setsBytes(repos: List<String>, sets: List<String>): Long {
+        if (repos.isEmpty()) throw java.io.IOException(tr("没有启用的模型仓库"))
+        val errs = ArrayList<String>()
+        for (repo in repos) {
+            val r = runCatching { val root = JSONObject(get(hashesUrl(repo))); sets.sumOf { s -> setItems(root, s).second.sumOf { it.getLong("size") } } }
+            r.getOrNull()?.let { return it }
+            errs += repo.substringAfter("://").take(40) + "：" + (r.exceptionOrNull()?.message ?: "?")
+        }
+        throw java.io.IOException(errs.joinToString("；"))
+    }
+
+    /** 下载高频补全模型集合 [sets]（已就绪的跳过）；[progress] 0..1 按集合平均 */
+    fun downloadSr(ctx: Context, repos: List<String>, sets: List<String>, progress: (Float, String) -> Unit) {
+        val todo = sets.filterNot { srReady(ctx, it) }
+        for ((i, set) in todo.withIndex()) {
+            fromRepos(repos) { repo -> downloadFrom(ctx, repo, set, srMeta(ctx, set)) { p, f -> progress((i + p) / todo.size, f) } }
+        }
+        progress(1f, "")
+    }
+
     /** models.json 的地址 → 同目录 meanvc2/hashes.json */
     fun hashesUrl(repoInput: String): String {
         val mu = ModelRepo.manifestUrl(ModelRepo.normalizeInput(repoInput))
@@ -130,7 +173,7 @@ object MeanVc2Store {
 
     private fun setItems(root: JSONObject, set: String): Pair<List<String>, List<JSONObject>> {
         val want = root.optJSONObject("sets")?.optJSONArray(set)?.let { a -> List(a.length()) { a.getString(it) } }
-            ?: throw java.io.IOException(tr("仓库里没有 MeanVC2 模型"))
+            ?: throw java.io.IOException(if (set.startsWith("sr_")) tr("仓库里还没有高频补全模型") else tr("仓库里没有 MeanVC2 模型"))
         val files = root.getJSONArray("files")
         val byPath = (0 until files.length()).map { files.getJSONObject(it) }.associateBy { it.getString("path") }
         return want to want.map { p -> byPath[p] ?: throw java.io.IOException(tr("仓库清单缺 {0}", p)) }

@@ -19,6 +19,20 @@ object PthConvert {
         PthInstall.convertOnce(uri.toString(), displayName) { convert(ctx, uri, displayName, progress) }
 
     private fun convert(ctx: Context, uri: Uri, displayName: String, progress: (String) -> Unit): String {
+        val mem = PthImport.MemWatch()
+        try {
+            return convert(ctx, uri, displayName, progress, mem)
+        } catch (e: OutOfMemoryError) {
+            // 低端机 Java 堆上限小（如 256 MB）。给人看得懂的提示，原始异常进日志
+            L.e("pth 导入 $displayName 内存不足：$mem", e)
+            throw IllegalStateException(tr("内存不足，转换失败（本机给 App 的内存上限 {0} MB）。请关掉其他应用后重试；仍不行请带日志反馈", PthImport.heapMaxMb()), e)
+        } finally {
+            L.i("pth 导入内存 $displayName：$mem")
+        }
+    }
+
+    private fun convert(ctx: Context, uri: Uri, displayName: String, progress: (String) -> Unit, mem: PthImport.MemWatch): String {
+        mem.mark("开始")
         val work = java.nio.file.Files.createTempDirectory(ctx.cacheDir.toPath(), "pthimport-").toFile()
         try {
             progress(tr("读取 .pth"))
@@ -26,7 +40,9 @@ object PthConvert {
             ctx.contentResolver.openInputStream(uri)!!.use { i -> pthFile.outputStream().use { i.copyTo(it, 1 shl 20) } }
             PthImport.openPth(pthFile).use { p ->
                 val inf = PthImport.info(p)
-                L.i("pth 导入 $displayName：version=${inf.version} sr=${inf.sr} f0=${inf.f0} ups=${inf.upsample}")
+                L.i("pth 导入 $displayName：version=${inf.version} sr=${inf.sr} f0=${inf.f0} ups=${inf.upsample} vocoder=${inf.vocoder ?: "-"} 说话人=${inf.speakers}；堆上限 ${PthImport.heapMaxMb()}MB")
+                if (!PthImport.vocoderSupported(inf.vocoder))
+                    throw IllegalArgumentException(tr("不支持该声码器（{0}）：只能导入用 HiFi-GAN 声码器训练的 RVC 模型。Applio 训练时「声码器」请选 HiFi-GAN", inf.vocoder ?: "?"))
                 if (inf.f0 != 1) throw IllegalArgumentException(tr("不支持无音高（f0=0）模型"))
                 if (inf.version != "v1" && inf.version != "v2") throw IllegalArgumentException(tr("不支持的版本 {0}", inf.version))
                 if (inf.sr !in listOf(32000, 40000, 48000)) throw IllegalArgumentException(tr("不支持的采样率 {0}", inf.sr))
@@ -44,20 +60,36 @@ object PthConvert {
                 val env = OrtEnvironment.getEnvironment()
                 val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
                 val staged = java.nio.file.Files.createTempDirectory(dir.toPath(), ".pth-stage-").toFile()
+                mem.mark("模板就绪")
+                // 两档配方相同（现有模板都是）时只算一次权重；fp32 权重写临时文件、量化时按张量 mmap 读回，不整表常驻 Java 堆
+                var w: PthImport.FileWeights? = null; var wPlan: PthImport.Plan? = null
                 try {
                     for ((l, suffix) in listOf("L35", "L55").zip(PthInstall.suffixes)) {
                         val tier = if (l == "L35") tr("标准档") else tr("省电档")
                         val plan = PthImport.parsePlan(File(work, "${base}_$l.plan").readText())
-                        val w = PthImport.weights(p, plan)
+                        val prev = wPlan; val had = w
+                        val cur: PthImport.FileWeights
+                        if (had != null && prev != null && PthImport.sameRecipe(prev, plan)) {
+                            L.i("pth 导入 $l：配方与上一档相同，复用权重"); cur = had
+                        } else {
+                            had?.close(); w = null
+                            val t1 = System.currentTimeMillis()
+                            cur = PthImport.weightsToFile(p, plan, File(work, "w_$l.f32")) { mem.sample() }
+                            w = cur; wPlan = plan
+                            L.i("pth 导入 $l：权重 ${cur.file.length() shr 20}MB 已写临时文件，用时 ${System.currentTimeMillis() - t1}ms")
+                        }
+                        mem.mark("$l 权重")
                         val dst = File(staged, vid + suffix)
                         val t0 = System.currentTimeMillis()
-                        PthImport.build(env, plan, w, File(work, "${base}_${l}_f32.onnx"), File(work, "${base}_${l}_qdq.onnx"), cal, emb,
-                            File(work, "tmp_f32.onnx"), dst, threads) { s, _ -> progress("$tier · ${trStep(s)}") }
+                        PthImport.build(env, plan, cur, File(work, "${base}_${l}_f32.onnx"), File(work, "${base}_${l}_qdq.onnx"), cal, emb,
+                            File(work, "tmp_f32.onnx"), dst, threads) { s, _ -> mem.sample(); progress("$tier · ${trStep(s)}") }
+                        mem.mark("$l 完成")
                         L.i("pth 导入 → ${dst.name} ${dst.length() shr 20}MB，用时 ${System.currentTimeMillis() - t0}ms")
                     }
+                    w?.close(); w = null
                     PthInstall.publish(dir, ModelStore.externalDir(ctx), staged, vid)
                     return vid
-                } finally { staged.deleteRecursively() }
+                } finally { w?.close(); staged.deleteRecursively() }
             }
         } finally { work.deleteRecursively() }
     }

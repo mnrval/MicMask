@@ -19,8 +19,8 @@ val perftestBundled = (project.findProperty("perftestBundled") as String?) == "t
 //   再分发许可未确认，这种包只作私下测试，不附到公开 Release
 val perftestLitert = (project.findProperty("perftestLitert") as String?) == "true"
 val litertVersion = "2.4.2"
-// perftest-1.1（versionCode 2）：状态栏 + 完成提示。版本号自 perftest-1.0 重新起（= 原 qnntest-9c-litert / versionCode 13）；CI 产物名 MicMask-perftest-<perftestVersion>
-val perftestVersion = "1.1"
+// perftest-1.3（versionCode 4）：卡死时界面不再无响应 + 可导出上次日志；1.2（vc3）：「停止」+ 12 单项超时；1.1（vc2）：状态栏 + 完成提示。版本号自 perftest-1.0 重新起（= 原 qnntest-9c-litert / versionCode 13）；CI 产物名 MicMask-perftest-<perftestVersion>
+val perftestVersion = "1.3"
 
 android {
     namespace = "com.taocrypt.micmask.perftest"
@@ -29,7 +29,7 @@ android {
         applicationId = "com.taocrypt.micmask.perftest"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
+        versionCode = 4
         versionName = "perftest-$perftestVersion" + (if (perftestLitert) "" else "-nolitert") + (if (perftestWebgpu) "-webgpu" else "") + (if (perftestOrt != "1.29.0") "-ort$perftestOrt" else "") + (if (perftestBundled) "-bundled" else "")
         ndk { abiFilters += listOf("arm64-v8a") }
     }

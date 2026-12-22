@@ -21,4 +21,6 @@ dependencies {
     compileOnly("com.microsoft.onnxruntime:onnxruntime:1.19.2")
     // 纯 JVM 单测（FormantEnvShifterTest）：./gradlew :core:test
     testImplementation("junit:junit:4.13.2")
+    // PthImportTest 会加载 PthImport（引用 ai.onnxruntime.*），单测运行时需要 ORT 类
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.19.2")
 }

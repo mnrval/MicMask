@@ -119,6 +119,8 @@ object AboutLinks {
             Triple("MeanVC2", tr("实验性的声纹变声引擎：零样本流式音色转换（ASLP-lab，代码与权重 Apache-2.0），模型按需下载"), "https://github.com/ASLP-lab/MeanVC2"),
             Triple("MeanVC2-ONNX", tr("MeanVC2 的 ONNX 导出（kiarina，Apache-2.0）；MicMask 的 MeanVC2 流式推理与声纹提取逐行移植自其 meanvc2_onnx"), "https://github.com/kiarina/meanvc2_onnx"),
             Triple("Vocos", tr("MeanVC2 使用的声码器（Copyright (c) 2023 Charactr Inc.，MIT）"), "https://github.com/gemelo-ai/vocos"),
+            Triple("LavaSR", tr("MeanVC2 高频补全模型（Yatharth Sharma，Apache-2.0），由 MicMask 转换为 ONNX（含 fp16 / int8 版本），按需下载"), "https://github.com/ysharma3501/LavaSR"),
+            Triple("NovaSR", tr("MeanVC2 高频补全的轻量模型（Yatharth Sharma，Apache-2.0），由 MicMask 转换为 ONNX，按需下载"), "https://github.com/ysharma3501/NovaSR"),
             Triple("WavLM", tr("说话人编码器的语音表征模型 WavLM-Large（Copyright (c) Microsoft Corporation，MIT）"), "https://github.com/microsoft/unilm/tree/master/wavlm"),
             Triple(tr("说话人编码器（UniSpeech）"), tr("提取音色用的 WavLM-Large + ECAPA-TDNN 说话人验证模型（Microsoft，CC BY-SA 3.0；kiarina 导出为 ONNX 并 int8 量化），按需下载，不随 APK 分发"), "https://github.com/microsoft/UniSpeech/tree/main/downstreams/speaker_verification"),
         ),

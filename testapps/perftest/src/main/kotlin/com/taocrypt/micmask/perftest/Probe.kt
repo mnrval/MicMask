@@ -19,7 +19,7 @@ import java.nio.LongBuffer
  * 新档位 htp_ctx（整图 + QNN 上下文缓存）。
  */
 object Probe {
-    const val VERSION = "perftest-1.1"  // 1.1 加状态栏 / 完成提示；1.0 = 原 qnntest-9c（2026-12-12 改名 perftest，版本号重新起）
+    const val VERSION = "perftest-1.3"  // 1.3 卡死不再拖死界面、可导出上次日志；1.2 加「停止」+ 12 单项超时；1.1 加状态栏 / 完成提示；1.0 = 原 qnntest-9c（2026-12-12 改名 perftest，版本号重新起）
     private val env by lazy { OrtEnvironment.getEnvironment() }
 
     fun header(out: (String) -> Unit, where: String) {

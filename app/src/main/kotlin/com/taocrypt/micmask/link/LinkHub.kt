@@ -134,6 +134,8 @@ data class LinkState(
     val voiceRemote: Boolean = false,
     /** 协议修订 2（B9b）：立体声发送（实验，prefs link_stereo_tx，默认关；只在发原始麦克风且对方支持立体声时生效） */
     val stereoTx: Boolean = false,
+    /** 12-18：高级「传音时不熄屏」（prefs link_keep_screen，默认关）；由 MainActivity 在传音进行中给窗口加 FLAG_KEEP_SCREEN_ON */
+    val keepScreen: Boolean = false,
 )
 
 /** 发送连接的统一外观：MicYou 兼容（MicYouClient）与 MicMask 自有（MmSession）各一个适配器 */
@@ -273,7 +275,7 @@ object LinkHub {
             vcRemote = false, vcNode = prefs()?.getBoolean("link_vc_node", false) ?: false, rxWant = rxInj, vcAuto = vcAutoOn(),
             plainOn = plainOn(), monMode = monMode(), monGain = monGain(), overlay = prefs()?.getBoolean("link_overlay", false) ?: false,
             vcNodeDn = prefs()?.getInt("link_vc_dn", 0) ?: 0, vcNodeGate = prefs()?.getBoolean("link_vc_gate", true) ?: true, vcNodeVp = prefs()?.getBoolean("link_vc_vp", true) ?: true,
-            voiceRemote = voiceRemoteOn(), stereoTx = stereoTxOn()) }
+            voiceRemote = voiceRemoteOn(), stereoTx = stereoTxOn(), keepScreen = keepScreenOn()) }
         LinkMonitor.mode = monMode()
         LinkMonitor.gainDb = monGain() * 6
         // 远程连接（Tailscale，实验，第 5 轮）：上次开着且插件已下载 → 后台启动节点
@@ -2010,6 +2012,34 @@ object LinkHub {
         upd { it.copy(plainOn = on) }
         L.i("传音：隧道内不加密 ${if (on) "开（只对经 VPN / tailnet 隧道的连接生效，双方都开才明文）" else "关"}（下次连接生效）")
     }
+    // ================================================================= 传音时不熄屏（12-18）
+
+    /**
+     * 高级「传音时不熄屏」（默认关）。只是个偏好：真正让屏幕常亮的是 MainActivity 给自己的窗口加 FLAG_KEEP_SCREEN_ON
+     * （系统只对可见窗口生效，所以只在 MicMask 界面在前台时有效；App 退到后台 / 锁屏后按系统设置熄屏）。不用已弃用的 SCREEN_BRIGHT 唤醒锁。
+     * 收发期间本来就持有的 CPU 唤醒锁、Wi-Fi 低延迟锁（holdWake / holdWifi、节点 holdNode）不受这个开关影响。
+     */
+    fun keepScreenOn() = prefs()?.getBoolean("link_keep_screen", false) ?: false
+    fun setKeepScreen(on: Boolean) {
+        prefs()?.edit()?.putBoolean("link_keep_screen", on)?.apply()
+        upd { it.copy(keepScreen = on) }
+        L.i("传音：传音时不熄屏 ${if (on) "开（发送 / 接收 / 为对方变声进行中且 MicMask 界面在前台时屏幕常亮）" else "关"}")
+    }
+    /**
+     * 传音进行中：发送、接收（用户开着「接收」且端口在听）、为对方变声（有请求方）任一。
+     * 只开「为对方变声」时监听端也会让 rxOn = true，但没人请求时不算进行中（rxWant = false），不让屏幕常亮。
+     */
+    fun linkBusy(s: LinkState) = s.txOn || (s.rxOn && s.rxWant) || s.vcServing.isNotEmpty()
+    /** 窗口该不该保持常亮（不含前台判断；前台由 MainActivity 管） */
+    fun keepScreenWanted(s: LinkState) = s.keepScreen && linkBusy(s)
+    @Volatile private var keepScreenLogged = false
+    /** MainActivity 改了窗口常亮标志后调用：只在状态变化时记一行日志（界面重建不重复记） */
+    fun noteKeepScreen(on: Boolean, why: String) {
+        if (on == keepScreenLogged) return
+        keepScreenLogged = on
+        L.i("传音：不熄屏 ${if (on) "生效" else "取消"}（$why）")
+    }
+
     // ================================================================= 协议修订 2：远程切换音色（E8）、立体声发送（B9b）
 
     /** 立体声发送（实验，默认关）：只在发原始麦克风（没开变声、没请对方代为变声）且对方声明能收立体声时生效 */

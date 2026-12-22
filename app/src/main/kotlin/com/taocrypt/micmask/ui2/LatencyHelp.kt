@@ -54,6 +54,35 @@ internal object LatencyHelpUi {
     fun open(after: (() -> Unit)? = null) { onClosed = after; show.value = true }
 }
 
+/**
+ * 「试试 MeanVC2」（用户 12-19 22:12）：当前选的是 RVC 音色、且本页「本机检测 › 运行」显示的延迟（[LatencySnapshot.latencyMs]，
+ * 即注入服务的 perfEst，只在实时变声中有值）≥ [MV2_HINT_MS] 时，在「还是觉得高」上方显示；点后跳「提取音色」页并弹 [Mv2CompareDialog]。
+ */
+internal const val MV2_HINT_MS = 2500L
+internal fun mv2HintShown(isRvc: Boolean, latencyMs: Long?): Boolean = isRvc && latencyMs != null && latencyMs >= MV2_HINT_MS
+
+/** MeanVC2 与 RVC 对比弹窗的开关（V2App 根部渲染，跳到「提取音色」页后弹出） */
+internal object Mv2CompareUi { val show = mutableStateOf(false) }
+
+/** MeanVC2 与 RVC 的对比说明：优点 / 缺点，「知道了」关闭 */
+@Composable
+internal fun Mv2CompareDialog() {
+    var show by Mv2CompareUi.show
+    if (!show) return
+    val sum = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    WindowDialog(show = true, title = tr("MeanVC2 与 RVC 对比"), onDismissRequest = { show = false }) {
+        Text(tr("MeanVC2 是另一种变声引擎：在本页提取一段声音的声纹，存成音色后，在变声页选它即可使用。"), fontSize = 14.sp)
+        Text(tr("优点"), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+        listOf(tr("延迟低"), tr("性能占用低，对机型要求低"), tr("不需要单独的音色模型，提取音色即可"))
+            .forEach { Text("· $it", fontSize = 13.sp, color = sum) }
+        Text(tr("缺点"), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+        listOf(tr("还原度不如 RVC"), tr("不能唱歌"))
+            .forEach { Text("· $it", fontSize = 13.sp, color = sum) }
+        TextButton(tr("知道了"), onClick = { show = false }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            colors = ButtonDefaults.textButtonColorsPrimary())
+    }
+}
+
 private fun tierLabel(t: Int) = when (t) { 3 -> tr("高级 0.25s"); 1 -> tr("标准 0.3s"); 2 -> tr("省电 0.5s"); else -> tr("自动") }
 
 @Composable
@@ -158,7 +187,7 @@ private fun tipText(t: LatTip, s: LatencySnapshot) = when (t) {
 
 /** 「延迟太高？」弹窗：通俗说明 → 常见因素 → 本机检测 → 建议；底部「还是觉得高」 */
 @Composable
-internal fun LatencyHelpDialog(vm: MainViewModel, st: UiState, openLink: () -> Unit) {
+internal fun LatencyHelpDialog(vm: MainViewModel, st: UiState, openLink: () -> Unit, openMv2: () -> Unit = {}) {
     var show by LatencyHelpUi.show
     if (!show) return
     val ctx = LocalContext.current
@@ -166,8 +195,10 @@ internal fun LatencyHelpDialog(vm: MainViewModel, st: UiState, openLink: () -> U
     var gen by remember { mutableIntStateOf(0) }
     var res by remember { mutableStateOf<Pair<LatencySnapshot, LatencyReport>?>(null) }
     var confirm by remember { mutableStateOf(false) }
+    var isRvc by remember { mutableStateOf(false) }
     LaunchedEffect(gen) {
         res = null
+        isRvc = withContext(Dispatchers.IO) { runCatching { vm.liveVoiceIsRvc() }.getOrDefault(false) }
         res = withContext(Dispatchers.IO) { runCatching { vm.latencyCheck() }.onFailure { L.w("延迟自检失败：${it.message}") }.getOrNull() }
     }
     fun close() { show = false; confirm = false; LatencyHelpUi.onClosed?.also { LatencyHelpUi.onClosed = null }?.invoke() }
@@ -238,6 +269,11 @@ internal fun LatencyHelpDialog(vm: MainViewModel, st: UiState, openLink: () -> U
                 }
             }
         }
+        val latMs = res?.first?.latencyMs
+        if (mv2HintShown(isRvc, latMs)) TextButton(tr("试试 MeanVC2"), onClick = {
+            L.i("延迟自检：RVC 延迟约 ${latMs}ms ≥ ${MV2_HINT_MS}ms，点「试试 MeanVC2」→ 提取音色页 + 对比说明")
+            close(); openMv2(); Mv2CompareUi.show.value = true
+        }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
         if (st.showLatNum) TextButton(tr("还是觉得高"), onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
         TextButton(tr("关闭"), onClick = { close() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), colors = ButtonDefaults.textButtonColorsPrimary())
     }

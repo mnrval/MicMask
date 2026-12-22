@@ -3,6 +3,9 @@ package com.taocrypt.micmask
 import android.os.Bundle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,6 +58,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(vm) { if (tileToggle) runTileToggle(vm) }
             LaunchedEffect(Unit) { withFrameNanos { }; firstFrame = true; CrashGuard.onFirstFrame(applicationContext) }
         }
+        watchKeepScreen()
         if (CrashGuard.safeMode) android.widget.Toast.makeText(this,
             tr("安全模式：本次未加载插件与实验功能、未自动连接。下次正常打开即恢复。"), android.widget.Toast.LENGTH_LONG).show()
     }
@@ -103,6 +107,41 @@ class MainActivity : ComponentActivity() {
             L.i("快捷设置磁贴：开始变声 ${if (st.liveOn) "已启动" else "未启动"}${if (needUi) "，停留在 App 显示提示" else "，退回原来的应用"}")
             if (!needUi) moveTaskToBack(true)
         }
+    }
+
+    /**
+     * 12-18：传音「高级 › 传音时不熄屏」。开关开着、且发送 / 接收 / 为对方变声任一进行中时，给本窗口加 FLAG_KEEP_SCREEN_ON；
+     * 全部停止或关开关立即清掉。只在界面可见（STARTED）期间收集：退到后台 / 锁屏时清标志并记日志（系统本来也只对可见窗口保持常亮），
+     * 回到前台再按当前状态加回。不用已弃用的 SCREEN_BRIGHT 唤醒锁。
+     */
+    private fun watchKeepScreen() {
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                try {
+                    com.taocrypt.micmask.link.LinkHub.state
+                        .map { s -> com.taocrypt.micmask.link.LinkHub.keepScreenWanted(s) to s }
+                        .distinctUntilChanged { a, b -> a.first == b.first }
+                        .collect { (on, s) ->
+                            setKeepScreen(on, when {
+                                on -> listOfNotNull(if (s.txOn) "发送" else null, if (s.rxOn && s.rxWant) "接收" else null,
+                                    if (s.vcServing.isNotEmpty()) "为对方变声" else null).joinToString(" / ") + "进行中，MicMask 界面在前台"
+                                !s.keepScreen -> "开关已关"
+                                else -> "传音已全部停止"
+                            })
+                        }
+                } finally {
+                    setKeepScreen(false, "MicMask 界面不在前台（切到其他应用 / 锁屏），按系统设置熄屏")
+                }
+            }
+        }
+    }
+
+    private fun setKeepScreen(on: Boolean, why: String) {
+        runCatching {
+            if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }.onFailure { L.w("传音：不熄屏 设置窗口标志失败：${it.message}") }
+        com.taocrypt.micmask.link.LinkHub.noteKeepScreen(on, why)
     }
 
     // 从系统授权页 / 无障碍设置返回时刷新状态

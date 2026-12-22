@@ -14,8 +14,7 @@ object MeanVc2Clip {
         return FloatArray(b.size / 2) { i -> ((b[2 * i].toInt() and 0xff) or (b[2 * i + 1].toInt() shl 8)).toShort() / 32768f }
     }
 
-    internal fun writeWav(f: File, pcm: ByteArray) {
-        val sr = MeanVc2Stream.SR
+    internal fun writeWav(f: File, pcm: ByteArray, sr: Int = MeanVc2Stream.SR) {
         val h = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         h.put("RIFF".toByteArray()); h.putInt(36 + pcm.size); h.put("WAVEfmt ".toByteArray()); h.putInt(16)
         h.putShort(1); h.putShort(1); h.putInt(sr); h.putInt(sr * 2); h.putShort(2); h.putShort(16)

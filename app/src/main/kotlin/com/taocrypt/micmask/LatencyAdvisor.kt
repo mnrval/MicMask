@@ -56,7 +56,7 @@ enum class ChipTier {
     SD8G3_PLUS,
     /** 低于骁龙 8 Gen 3 档次的骁龙 */
     SNAPDRAGON_LOWER,
-    /** 天玑 9400 及以上（MT6991 / MT6993 …，开 NPU 实测与骁龙 8 Gen 3 同档） */
+    /** 天玑 9400 及以上（MT6991 / MT6993 …，开 NPU 实测与骁龙 8 Gen 3 同档；含平板型号 MT8799 = 天玑 9400+ 平板版） */
     MTK_9400_PLUS,
     /** 其他天玑 / 联发科 */
     MEDIATEK,
@@ -73,6 +73,8 @@ object ChipRule {
     private val HIGH_CODE = setOf("pineapple", "sun", "canoe")
     private val LOW_CODE = setOf("kalama", "taro", "lahaina", "kona", "msmnile", "sdm845", "cape", "ukee", "cliffs", "crow", "parrot",
         "volcano", "pitti", "lito", "holi", "blair", "yupik", "bengal", "trinket", "atoll", "sm6150", "sdm710", "khaje", "monaco", "niobe")
+    /** fb1840（iQOO Pad5 Pro）：天玑 9400 档的平板编号（MT8799 = 天玑 9400+ 平板版），手机编号 MT6991–6999 之外单独列出 */
+    private val MTK_9400_TABLET = setOf(8799)
     /** 8s Gen 3（SM8635）比 8 Gen 3 弱一档 */
     private val SM_EXCLUDE = setOf(8635)
 
@@ -85,7 +87,7 @@ object ChipRule {
         if (parts.any { it in HIGH_CODE }) return ChipTier.SD8G3_PLUS
         if (parts.any { it in LOW_CODE }) return ChipTier.SNAPDRAGON_LOWER
         val mfr = socManufacturer.orEmpty().lowercase()
-        MT_NUM.find(all)?.groupValues?.get(1)?.toIntOrNull()?.let { n -> if (n in 6991..6999) return ChipTier.MTK_9400_PLUS }
+        MT_NUM.find(all)?.groupValues?.get(1)?.toIntOrNull()?.let { n -> if (n in 6991..6999 || n in MTK_9400_TABLET) return ChipTier.MTK_9400_PLUS }
         if (MT.containsMatchIn(all) || mfr.contains("mediatek") || mfr == "mtk" || all.contains("mediatek")) return ChipTier.MEDIATEK
         if (listOf("exynos", "s5e", "tensor", "gs101", "gs201", "zuma", "kirin", "hi36", "unisoc", "spreadtrum", "ums", "samsung", "google", "hisilicon")
                 .any { all.contains(it) || mfr.contains(it) }) return ChipTier.OTHER

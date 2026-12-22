@@ -50,7 +50,7 @@ object ModelStore {
         // MeanVC2 声纹音色（feat/meanvc2）：送 MeanVC2 套装 + 声纹文件（shell 侧统一叫 mv2_voice.emb），不送 RVC 合成器
         if (isMv2(ctx, v)) {
             // 套装没下载时 locate 找不到 → 不送；shell 加载时报「缺 MeanVC2 模型」显示在状态行
-            return listOf(HUBERT, RMVPE) + MeanVc2Stream.SHELL.values + mv2Emb(v) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx)
+            return listOf(HUBERT, RMVPE) + MeanVc2Stream.SHELL.values + mv2Emb(v) + voiceprintNames(ctx) + focusNames(ctx) + fcpeNames(ctx) + BweSr.liveNames(ctx)
         }
         val netg = LIVE_NETG_ALL.map { voiceFile(v, it) }.filter { locate(ctx, it) != null }
             .let { l -> if (l.size > 1) l.filterNot { it.endsWith("_d8.onnx") } else l }
@@ -183,6 +183,8 @@ object ModelStore {
         MeanVc2Stream.SHELL.entries.firstOrNull { it.value == name }?.let { (g, _) ->
             return File(MeanVc2Store.dir(ctx), MeanVc2Stream.FILES.getValue(g)).takeIf { it.isFile && it.length() > 1024 }
         }
+        // 高频补全模型（mv2_sr_*）：按当前设置映射到 MeanVc2Store 的 sr/ 下
+        if (name.startsWith(BweSr.SHELL_PREFIX)) return BweSr.locateShell(ctx, name)
         val dirs = candidateDirs(ctx)
         val marker = File(internalDir(ctx), ".pth-ready/voice")
         if (marker.isFile && PthInstall.suffixes.any(name::endsWith)) {

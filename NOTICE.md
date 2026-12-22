@@ -72,6 +72,21 @@ mobile-rvc 的解码器结构又移植自 RVC（mobile-rvc 的 THIRD_PARTY_NOTIC
 
 原作者不为本应用背书。只可提取本人或已取得声音本人同意的声音。
 
+### LavaSR / NovaSR 高频补全（Apache-2.0，按需下载，不随 APK 分发）
+
+AI 变声页「高级 → 实验功能 → 高频补全」（选中声纹音色时显示，默认关）把 MeanVC2 的 16 kHz 输出补到 48 kHz 全频带，使用下面两个模型。模型文件放在官方模型仓库 `meanvc2/sr/` 目录
+（`lavasr_v2.fp16.onnx`、`lavasr_v2.int8.onnx`、`novasr.onnx`，清单 `meanvc2/hashes.json` 的 `sr_lavasr_fp16` / `sr_lavasr_int8` / `sr_novasr`），
+只在用户打开开关并确认后从用户添加的模型仓库下载，不包含在本仓库与 APK 中。Apache-2.0 全文见 notices/Apache-2.0.txt。
+
+- **LavaSR**（enhancer_v2）— Copyright Yatharth Sharma，Apache License 2.0。代码 https://github.com/ysharma3501/LavaSR ，权重 https://huggingface.co/YatharthS/LavaSR 。
+  网络结构基于 Vocos（MIT，见上文与 notices/MIT-Vocos.txt）。
+- **NovaSR** — Copyright 2026 Yatharth Sharma，Apache License 2.0。代码 https://github.com/ysharma3501/NovaSR ，权重 https://huggingface.co/YatharthS/NovaSR （pytorch_model_v1.bin）。
+  上游 NOTICE：This product includes software developed by Yatharth Sharma https://github.com/ysharma3501
+- 修改说明（Apache-2.0 第 4(b) 条）：由 MicMask 从 PyTorch 权重转换为 ONNX（opset 17）；LavaSR 只导出主干与频谱头（梅尔、ISTFT、8 kHz 分频合并在 App 内用 Kotlin 实现，
+  `BweDsp.kt`），fp16 与 int8（MatMul / Gemm 动态量化）为派生版本；NovaSR 把插值调用改写为按比例插值以支持可变长度，数值不变。
+
+原作者不为本应用背书。
+
 ## 第三方组件 · 音高提取与人声处理
 
 ### FCPE 音高模型（MIT，按需下载，不随 APK 分发）

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import com.taocrypt.micmask.MainViewModel
 import com.taocrypt.micmask.MeanVc2Speaker
 import com.taocrypt.micmask.UiState
@@ -136,6 +137,11 @@ internal fun Mv2ExtractPage(vm: MainViewModel, st: UiState) {
                     val prev by vm.mvxPreview.collectAsStateWithLifecycle()
                     TextButton(when (prev) { 1 -> tr("正在生成试听…"); 2 -> tr("停止试听"); else -> tr("试听") }, onClick = { vm.mvxPreviewToggle() },
                         enabled = prev != 1 && !live && !busy, modifier = Modifier.fillMaxWidth())
+                    // 高频补全对听：试听生成了高频补全版（48 kHz）时可切换播放开 / 关两版，播放中切换从头播另一版
+                    val hasBwe by vm.mvxPrevHasBwe.collectAsStateWithLifecycle()
+                    val abOn by vm.mvxPrevBwe.collectAsStateWithLifecycle()
+                    if (hasBwe) SwitchPreference(checked = abOn, onCheckedChange = { vm.mvxPreviewAb(it) }, title = tr("试听高频补全版"),
+                        summary = if (abOn) tr("正在用高频补全版（48 kHz），关掉可对比原版") else tr("正在用原版（16 kHz），打开可对比高频补全版"))
                     if (live) Text(tr("正在实时变声，停止变声后才能试听"), fontSize = 12.sp, color = Dim, modifier = Modifier.padding(top = 4.dp))
                     else if (prev == 0) Text(tr("用内置的一段男声（约 6 秒）按这个音色转换一遍；首次试听需下载 MeanVC2 模型"), fontSize = 12.sp, color = Dim, modifier = Modifier.padding(top = 4.dp))
                     Spacer(Modifier.height(8.dp))

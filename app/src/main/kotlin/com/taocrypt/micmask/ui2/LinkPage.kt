@@ -588,7 +588,7 @@ private fun LinkAdvanced(st: UiState) {
                         .onFailure { com.taocrypt.micmask.L.w("打开悬浮窗授权页失败：${it.message}") }
                 } else { LinkHub.setOverlay(on); com.taocrypt.micmask.link.LinkOverlayService.sync(ctxA) }
             }, title = tr("性能悬浮窗"), summary = tr("屏幕顶部状态栏下方一个小胶囊：端到端延迟、抖动 / 缓冲、丢包、码率、对方推理耗时、CPU。单击切换完整 / 精简，长按后拖动"))
-            // round10：隧道内不加密排在最后（顺序：自动连接 → 本机名称 → 传输协议 → 编码偏好 → 传音耳返 → 立体声发送 → 性能悬浮窗 → 隧道内不加密）
+            // round10：隧道内不加密排在最后（顺序：自动连接 → 本机名称 → 传输协议 → 编码偏好 → 传音耳返 → 立体声发送 → 性能悬浮窗 → 隧道内不加密 → 传音时不熄屏（12-18，用户定紧接隧道内不加密之下；MicYou 协议下没有隧道内不加密，则跟在性能悬浮窗后））
             if (ls.proto == LinkHub.PROTO_MM) {
                 var warnPlain by remember { mutableStateOf(false) }
                 SwitchPreference(checked = ls.plainOn, onCheckedChange = { if (it) warnPlain = true else LinkHub.setPlain(false) }, title = tr("隧道内不加密"),
@@ -601,6 +601,10 @@ private fun LinkAdvanced(st: UiState) {
                     }
                 }
             }
+            // 12-18：传音时不熄屏（默认关；两种协议都有；位置按用户定在「隧道内不加密」正下方，其确认弹窗不占行）。常亮由 MainActivity 给窗口加 FLAG_KEEP_SCREEN_ON，只在界面可见时有效
+            SwitchPreference(checked = ls.keepScreen, onCheckedChange = { LinkHub.setKeepScreen(it) }, title = tr("传音时不熄屏"),
+                summary = tr("发送、接收或为对方变声进行中时屏幕保持常亮，全部停止后恢复。仅在 MicMask 界面打开时有效，切到其他应用或锁屏后按系统设置熄屏。收发时本来就持有 CPU 唤醒锁和 Wi-Fi 锁，但息屏后部分手机仍会降频或让 Wi-Fi 省电（Wi-Fi 低延迟模式也只在亮屏时起作用），可能断流；打开会更耗电") +
+                    if (ls.keepScreen && LinkHub.linkBusy(ls)) "\n" + tr("当前：传音进行中，屏幕保持常亮") else "")
             // 协议修订 2（E8）：允许已配对设备切换本机音色（默认关）
             if (ls.proto == LinkHub.PROTO_MM) SwitchPreference(checked = ls.voiceRemote, onCheckedChange = { LinkHub.setVoiceRemote(it) }, title = tr("允许已配对设备切换本机音色"),
                 summary = tr("打开后，已用配对码连上的电脑可以查看本机音色列表并切换当前音色（只在加密连接里，每次切换本机都会提示）。默认关"))

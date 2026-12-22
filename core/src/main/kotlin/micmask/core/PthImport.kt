@@ -7,8 +7,10 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 
 /**
  * 手机上直接导入 RVC .pth（借鉴 mobile-rvc 的思路，代码自写）。
@@ -39,32 +41,43 @@ object PthImport {
         @Suppress("UNCHECKED_CAST")
         val weight: Map<String, Tensor> get() = (dict["weight"] as? Map<String, Any?>)?.mapNotNull { (k, v) -> (v as? Tensor)?.let { k to it } }?.toMap()
             ?: throw IllegalArgumentException("没有 weight（不是 RVC 推理模型，可能是训练存档 G_xxx.pth）")
-        private val cache = HashMap<String, ByteArray>()
-
+        /**
+         * 读一个张量为 fp32。不缓存 storage 原始字节（以前缓存到导入结束，fp16 的 v2 模型就常驻约 55 MB，
+         * 低端机 256 MB 堆上限下与 fp32 权重表叠加会 OOM，见 Issue #23）：每次只读这一张量的 storage，用完即丢。
+         */
         fun floats(t: Tensor): FloatArray {
-            val raw = cache.getOrPut(t.storage.key) {
-                val e = zip.find("${prefix}data/${t.storage.key}") ?: throw IllegalArgumentException("缺少张量数据 ${t.storage.key}")
-                zip.read(e)
-            }
+            val e = zip.find("${prefix}data/${t.storage.key}") ?: throw IllegalArgumentException("缺少张量数据 ${t.storage.key}")
+            val raw = zip.read(e)
             val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
             val es = when (t.storage.type) { "HalfStorage", "BFloat16Storage" -> 2; "FloatStorage" -> 4; "DoubleStorage" -> 8
                 else -> throw IllegalArgumentException("不支持的张量类型 ${t.storage.type}") }
             val n = t.numel; val out = FloatArray(n)
+            fun at(p: Int): Float = when (t.storage.type) {
+                "HalfStorage" -> halfToFloat(bb.getShort(p))
+                "BFloat16Storage" -> java.lang.Float.intBitsToFloat((bb.getShort(p).toInt() and 0xffff) shl 16)
+                "FloatStorage" -> bb.getFloat(p)
+                else -> bb.getDouble(p).toFloat()
+            }
+            if (contiguous(t)) {
+                val base = (t.offset * es).toInt()
+                if (t.storage.type == "FloatStorage") { bb.position(base); bb.asFloatBuffer().get(out, 0, n) }
+                else for (i in 0 until n) out[i] = at(base + i * es)
+                return out
+            }
             val idx = IntArray(t.shape.size)
             for (i in 0 until n) {
                 var off = t.offset
                 for (d in idx.indices) off += idx[d].toLong() * t.stride[d]
-                val p = (off * es).toInt()
-                out[i] = when (t.storage.type) {
-                    "HalfStorage" -> halfToFloat(bb.getShort(p))
-                    "BFloat16Storage" -> java.lang.Float.intBitsToFloat((bb.getShort(p).toInt() and 0xffff) shl 16)
-                    "FloatStorage" -> bb.getFloat(p)
-                    else -> bb.getDouble(p).toFloat()
-                }
+                out[i] = at((off * es).toInt())
                 var d = idx.size - 1
                 while (d >= 0) { idx[d]++; if (idx[d] < t.shape[d]) break; idx[d] = 0; d-- }
             }
             return out
+        }
+        private fun contiguous(t: Tensor): Boolean {
+            var acc = 1L
+            for (d in t.shape.indices.reversed()) { if (t.shape[d] != 1 && t.stride[d].toLong() != acc) return false; acc *= t.shape[d] }
+            return true
         }
         override fun close() = zip.close()
     }
@@ -160,7 +173,8 @@ object PthImport {
 
     // ======================================================================= 模型信息
 
-    class Info(val version: String, val sr: Int, val f0: Int, val upsample: List<Int>)
+    /** @param vocoder Applio 写的声码器名（HiFi-GAN / MRF HiFi-GAN / RefineGAN）；原版 RVC 没有该字段时按权重键名推断，认不出为 null */
+    class Info(val version: String, val sr: Int, val f0: Int, val upsample: List<Int>, val vocoder: String? = null, val speakers: Int = 0)
 
     @Suppress("UNCHECKED_CAST")
     fun info(p: Pth): Info {
@@ -169,8 +183,27 @@ object PthImport {
         val sr = (cfg.last() as? Number)?.toInt() ?: when (d["sr"]?.toString()) { "32k" -> 32000; "40k" -> 40000; "48k" -> 48000; else -> 0 }
         val ups = (cfg.getOrNull(12) as? List<Any?>)?.map { (it as Number).toInt() } ?: emptyList()
         val f0 = (d["f0"] as? Number)?.toInt() ?: 1
-        return Info(d["version"]?.toString() ?: "v1", sr, f0, ups)
+        val spk = (p.weight["emb_g.weight"]?.shape?.getOrNull(0)) ?: 0
+        return Info(d["version"]?.toString() ?: "v1", sr, f0, ups, vocoder(p), spk)
     }
+
+    /**
+     * 声码器。Applio 训练可选 HiFi-GAN（与原版 RVC 的 NSF-HiFiGAN 同结构，可导入）、MRF HiFi-GAN、RefineGAN（结构不同，模板不支持）。
+     * 先读 .pth 里的 vocoder 字段；没有该字段（原版 RVC / 旧 Applio）时按权重键名推断。
+     */
+    fun vocoder(p: Pth): String? {
+        (p.dict["vocoder"] as? String)?.takeIf { it.isNotBlank() }?.let { return it }
+        val ks = runCatching { p.weight.keys }.getOrNull() ?: return null
+        return when {
+            ks.any { it.startsWith("dec.mrfs.") || it.startsWith("dec.upsamples.") } -> "MRF HiFi-GAN"
+            ks.any { it.startsWith("dec.upsample_blocks.") || it.startsWith("dec.downsample_blocks.") || it.startsWith("dec.pre_conv.") } -> "RefineGAN"
+            else -> null
+        }
+    }
+
+    /** null（原版 RVC，没写声码器）或 HiFi-GAN / NSF-HiFiGAN 才支持 */
+    fun vocoderSupported(v: String?): Boolean =
+        v == null || v.lowercase().replace(Regex("[^a-z]"), "") in setOf("hifigan", "hifigannsf", "nsfhifigan")
 
     // ======================================================================= 配方
 
@@ -194,34 +227,121 @@ object PthImport {
         return Plan(r, w, b, a, f)
     }
 
-    /** 按配方从 .pth 算出 fp32 权重（weight_norm 折叠 / 转置 / 说话人嵌入取第 0 行） */
-    fun weights(p: Pth, plan: Plan): Map<String, FloatArray> {
+    /** 两个配方是否完全相同（同名、同源、同算法、同维度）：相同就只算一次权重，两档复用 */
+    fun sameRecipe(a: Plan, b: Plan): Boolean = a.recipe.size == b.recipe.size && a.recipe.indices.all { i ->
+        val x = a.recipe[i]; val y = b.recipe[i]; x.name == y.name && x.src == y.src && x.op == y.op && x.dims.contentEquals(y.dims) }
+
+    /**
+     * 说话人嵌入行数不足时补齐：模板按 109 个说话人导出（图里 sid 固定 0，只用第 0 行），
+     * Applio 等训练的单说话人模型 emb_g.weight 只有 1 行。列数一致、行数少于模板时用第 0 行复制填满
+     * （与手工把 emb_g 扩到 109 行等价）；其他情况返回 null，交给调用方按形状不符报错。
+     */
+    fun fitSpeakerRows(src: String, x: FloatArray, shape: IntArray, dims: LongArray): FloatArray? {
+        if (!src.endsWith("emb_g.weight") || shape.size != 2 || dims.size != 2) return null
+        val rows = shape[0]; val cols = shape[1]
+        if (cols.toLong() != dims[1] || rows < 1 || rows.toLong() >= dims[0] || x.size != rows * cols) return null
+        val n = (dims[0] * dims[1]).toInt()
+        return FloatArray(n) { x[it % cols] }
+    }
+
+    /** 按配方逐个算出 fp32 权重，算完一个交给 sink 一个（weight_norm 折叠 / 转置 / 说话人嵌入取第 0 行或补齐） */
+    fun forEachWeight(p: Pth, plan: Plan, sink: (R, FloatArray) -> Unit) {
         val ws = p.weight
         fun t(k: String) = ws[k] ?: throw IllegalArgumentException("模型缺少 $k，结构和模板不一致")
-        val out = LinkedHashMap<String, FloatArray>()
         for (r in plan.recipe) {
             val n = r.dims.fold(1L) { x, y -> x * y }.toInt()
             val a: FloatArray = when (r.op) {
                 "wn" -> {
                     val g = p.floats(t(r.src + "_g")); val vt = t(r.src + "_v"); val v = p.floats(vt)
                     val per = v.size / vt.shape[0]
-                    FloatArray(v.size).also { o ->
-                        for (c in 0 until vt.shape[0]) {
-                            var s = 0.0; for (i in 0 until per) { val x = v[c * per + i].toDouble(); s += x * x }
-                            val k = g[c] / Math.sqrt(s)
-                            for (i in 0 until per) o[c * per + i] = (v[c * per + i] * k).toFloat()
-                        }
+                    for (c in 0 until vt.shape[0]) {   // 原地折叠，不再另开同尺寸数组
+                        var s = 0.0; for (i in 0 until per) { val x = v[c * per + i].toDouble(); s += x * x }
+                        val k = g[c] / Math.sqrt(s)
+                        for (i in 0 until per) v[c * per + i] = (v[c * per + i] * k).toFloat()
                     }
+                    v
                 }
                 "T" -> { val tt = t(r.src); val x = p.floats(tt); val rows = tt.shape[0]; val cols = tt.shape[1]
                          FloatArray(x.size).also { o -> for (i in 0 until rows) for (j in 0 until cols) o[j * rows + i] = x[i * cols + j] } }
                 "row0" -> { val tt = t(r.src); p.floats(tt).copyOf(tt.shape[1]) }
-                else -> p.floats(t(r.src))
+                else -> { val tt = t(r.src); val x = p.floats(tt)
+                          if (x.size != n) fitSpeakerRows(r.src, x, tt.shape, r.dims) ?: x else x }
             }
             if (a.size != n) throw IllegalArgumentException("${r.src} 形状不符（${a.size} ≠ $n），结构和模板不一致")
-            out[r.name] = a
+            sink(r, a)
         }
-        return out
+    }
+
+    /** 按配方从 .pth 算出 fp32 权重，整表放在内存（PC 工具 / 单测用；手机用 [weightsToFile]） */
+    fun weights(p: Pth, plan: Plan): Map<String, FloatArray> =
+        LinkedHashMap<String, FloatArray>().also { out -> forEachWeight(p, plan) { r, a -> out[r.name] = a } }
+
+    /** 生成 QDQ 模型要用的 fp32 权重来源 */
+    interface Weights : AutoCloseable {
+        operator fun get(name: String): FloatArray
+        /** 该权重的 fp32 小端字节数 */
+        fun bytes(name: String): Long
+        /** 把 fp32 小端字节直接写到 o，不在堆上生成整块数组 */
+        fun writeRaw(name: String, o: OutputStream)
+        override fun close() {}
+    }
+
+    class MemWeights(private val m: Map<String, FloatArray>) : Weights {
+        override fun get(name: String) = m.getValue(name)
+        override fun bytes(name: String) = m.getValue(name).size * 4L
+        override fun writeRaw(name: String, o: OutputStream) = o.write(f32(m.getValue(name)))
+    }
+
+    /** fp32 权重落盘（约 105 MB），量化时按张量 mmap 读回；close() 删除文件 */
+    class FileWeights internal constructor(val file: File, private val idx: Map<String, LongArray>) : Weights {
+        private val raf = RandomAccessFile(file, "r")
+        private val ch: FileChannel = raf.channel
+        private fun map(name: String): ByteBuffer { val (off, len) = idx[name] ?: throw NoSuchElementException(name)
+            return ch.map(FileChannel.MapMode.READ_ONLY, off, len).order(ByteOrder.LITTLE_ENDIAN) }
+        override fun get(name: String): FloatArray { val b = map(name); return FloatArray(b.remaining() / 4).also { b.asFloatBuffer().get(it) } }
+        override fun bytes(name: String) = (idx[name] ?: throw NoSuchElementException(name))[1]
+        override fun writeRaw(name: String, o: OutputStream) {
+            val b = map(name); val chunk = ByteArray(minOf(b.remaining(), 1 shl 16))
+            while (b.hasRemaining()) { val k = minOf(chunk.size, b.remaining()); b.get(chunk, 0, k); o.write(chunk, 0, k) }
+        }
+        val names: Set<String> get() = idx.keys
+        override fun close() { runCatching { raf.close() }; file.delete() }
+    }
+
+    /**
+     * 按配方算出 fp32 权重并写到 [file]（手机导入用）：同一时刻堆上只有正在算的一两个张量，
+     * 不再把约 105 MB 的整表常驻 Java 堆。[tick] 每写完一个张量调用一次（采样内存用）。
+     */
+    fun weightsToFile(p: Pth, plan: Plan, file: File, tick: () -> Unit = {}): FileWeights {
+        val idx = LinkedHashMap<String, LongArray>()
+        var pos = 0L
+        try {
+            file.outputStream().buffered(1 shl 16).use { o ->
+                val chunk = ByteBuffer.allocate(1 shl 16).order(ByteOrder.LITTLE_ENDIAN)
+                forEachWeight(p, plan) { r, a ->
+                    idx[r.name] = longArrayOf(pos, a.size * 4L)
+                    var i = 0
+                    while (i < a.size) { chunk.clear(); val k = minOf(a.size - i, chunk.capacity() / 4)
+                        chunk.asFloatBuffer().put(a, i, k); o.write(chunk.array(), 0, k * 4); i += k }
+                    pos += a.size * 4L
+                    tick()
+                }
+            }
+        } catch (t: Throwable) { file.delete(); throw t }
+        return FileWeights(file, idx)
+    }
+
+    /** 当前 Java 堆占用（MB，totalMemory − freeMemory） */
+    fun heapUsedMb(): Long = Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) shr 20 }
+    fun heapMaxMb(): Long = Runtime.getRuntime().maxMemory() shr 20
+
+    /** 导入过程的堆占用采样：mark 记阶段值，sample 只更新峰值（采样峰值，不是精确峰值） */
+    class MemWatch {
+        var peakMb = 0L; private set
+        val marks = ArrayList<String>()
+        fun sample(): Long = heapUsedMb().also { if (it > peakMb) peakMb = it }
+        fun mark(stage: String): Long = sample().also { marks += "$stage ${it}MB" }
+        override fun toString() = "堆上限 ${heapMaxMb()}MB，采样峰值 ${peakMb}MB；" + marks.joinToString("，")
     }
 
     // ======================================================================= protobuf 追加
@@ -235,16 +355,33 @@ object PthImport {
     }
     const val FLOAT = 1; const val UINT8 = 2; const val INT8 = 3; const val INT32 = 6
 
-    /** 一个只含 graph.initializer[0] 的 ModelProto */
-    private fun initMsg(name: String, dt: Int, dims: LongArray, raw: ByteArray): ByteArray {
-        val t = Pb(); dims.forEach { t.int(1, it) }; t.int(2, dt.toLong()); t.bytes(8, name.toByteArray()); t.bytes(9, raw)
-        val g = Pb(); g.bytes(5, t.out())
-        val m = Pb(); m.bytes(7, g.out()); return m.out()
+    private fun varintLen(v0: Long): Int { var v = v0; var n = 1; while (v and 0x7fL.inv() != 0L) { v = v ushr 7; n++ }; return n }
+
+    /**
+     * 往 o 写一个只含 graph.initializer[0] 的 ModelProto。数据部分由 [raw] 直接写出（长度 [rawLen]），
+     * 不再像以前那样把张量 / graph / model 三层各拷一份整块字节（最大的权重 8 MB × 4 份）。
+     */
+    internal fun writeInit(o: OutputStream, name: String, dt: Int, dims: LongArray, rawLen: Long, raw: (OutputStream) -> Unit) {
+        val h = Pb(); dims.forEach { h.int(1, it) }; h.int(2, dt.toLong()); h.bytes(8, name.toByteArray())
+        val hdr = h.out()
+        val tLen = hdr.size + 1 + varintLen(rawLen) + rawLen
+        val gLen = 1 + varintLen(tLen) + tLen
+        val w = Pb(); w.tag(7, 2); w.varint(gLen); w.tag(5, 2); w.varint(tLen); w.b.write(hdr); w.tag(9, 2); w.varint(rawLen)
+        o.write(w.out())
+        val counted = object : OutputStream() { var n = 0L
+            override fun write(b: Int) { o.write(b); n++ }
+            override fun write(b: ByteArray, off: Int, len: Int) { o.write(b, off, len); n += len } }
+        raw(counted)
+        check(counted.n == rawLen) { "$name 数据长度不符（${counted.n} ≠ $rawLen）" }
     }
+
+    /** 一个只含 graph.initializer[0] 的 ModelProto */
+    internal fun initMsg(name: String, dt: Int, dims: LongArray, raw: ByteArray): ByteArray =
+        ByteArrayOutputStream(raw.size + 64).also { b -> writeInit(b, name, dt, dims, raw.size.toLong()) { it.write(raw) } }.toByteArray()
     private fun outputMsg(name: String): ByteArray {
         val v = Pb(); v.bytes(1, name.toByteArray()); val g = Pb(); g.bytes(12, v.out()); val m = Pb(); m.bytes(7, g.out()); return m.out()
     }
-    private fun f32(a: FloatArray) = ByteBuffer.allocate(a.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asFloatBuffer().put(a) }.array()
+    internal fun f32(a: FloatArray) = ByteBuffer.allocate(a.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asFloatBuffer().put(a) }.array()
     private fun i32(a: IntArray) = ByteBuffer.allocate(a.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asIntBuffer().put(a) }.array()
 
     // ======================================================================= 校准 + 量化
@@ -269,13 +406,17 @@ object PthImport {
      * @param tplF32 / tplQdq 模板文件；@param tmp 临时 fp32 模型路径（校准用，完成后删除）
      */
     fun build(env: OrtEnvironment, plan: Plan, w: Map<String, FloatArray>, tplF32: File, tplQdq: File, cal: Cal, emb: Int,
+              tmp: File, out: File, threads: Int = 4, progress: (String, Float) -> Unit = { _, _ -> }) =
+        build(env, plan, MemWeights(w), tplF32, tplQdq, cal, emb, tmp, out, threads, progress)
+
+    fun build(env: OrtEnvironment, plan: Plan, w: Weights, tplF32: File, tplQdq: File, cal: Cal, emb: Int,
               tmp: File, out: File, threads: Int = 4, progress: (String, Float) -> Unit = { _, _ -> }) {
         val dims = plan.recipe.associate { it.name to it.dims }
         // 1) fp32 + 中间输出
         progress("拼装 fp32", 0f)
         tmp.outputStream().buffered(1 shl 20).use { o ->
             o.write(tplF32.readBytes())
-            for ((n, a) in w) o.write(initMsg(n, FLOAT, dims.getValue(n), f32(a)))
+            for (r in plan.recipe) writeInit(o, r.name, FLOAT, r.dims, w.bytes(r.name)) { w.writeRaw(r.name, it) }
             for (a in plan.acts) o.write(outputMsg(a))
         }
         val mn = HashMap<String, Float>(); val mx = HashMap<String, Float>()
@@ -316,9 +457,9 @@ object PthImport {
                 o.write(initMsg(a + "_scale", FLOAT, LongArray(0), f32(floatArrayOf(sc))))
                 o.write(initMsg(a + "_zero_point", UINT8, LongArray(0), byteArrayOf(zp.toByte())))
             }
-            for (n in plan.f32) o.write(initMsg(n, FLOAT, dims.getValue(n), f32(w.getValue(n))))
+            for (n in plan.f32) writeInit(o, n, FLOAT, dims.getValue(n), w.bytes(n)) { w.writeRaw(n, it) }
             for ((n, axis) in plan.w) {
-                val a = w.getValue(n); val d = dims.getValue(n).map { it.toInt() }
+                val a = w[n]; val d = dims.getValue(n).map { it.toInt() }
                 val ch = d[axis]; val inner = d.drop(axis + 1).fold(1) { x, y -> x * y }; val outer = d.take(axis).fold(1) { x, y -> x * y }
                 val amax = FloatArray(ch)
                 for (oi in 0 until outer) for (c in 0 until ch) for (ii in 0 until inner) { val x = Math.abs(a[(oi * ch + c) * inner + ii]); if (x > amax[c]) amax[c] = x }
@@ -327,12 +468,12 @@ object PthImport {
                 for (oi in 0 until outer) for (c in 0 until ch) for (ii in 0 until inner) { val k = (oi * ch + c) * inner + ii
                     q[k] = Math.rint((a[k] / sc[c]).toDouble()).coerceIn(-127.0, 127.0).toInt().toByte() }
                 wScale[n] = sc
-                o.write(initMsg(n + "_quantized", INT8, dims.getValue(n), q))
+                writeInit(o, n + "_quantized", INT8, dims.getValue(n), q.size.toLong()) { it.write(q) }
                 o.write(initMsg(n + "_scale", FLOAT, longArrayOf(ch.toLong()), f32(sc)))
                 o.write(initMsg(n + "_zero_point", INT8, longArrayOf(ch.toLong()), ByteArray(ch)))
             }
             for ((n, act, wn) in plan.bias) {
-                val b = w.getValue(n); val ws = wScale.getValue(wn); val asc = aScale.getValue(act)
+                val b = w[n]; val ws = wScale.getValue(wn); val asc = aScale.getValue(act)
                 val bs = FloatArray(b.size) { (asc * ws[it]).let { s -> if (s == 0f) 1e-8f else s } }
                 val q = IntArray(b.size) { Math.rint((b[it] / bs[it]).toDouble()).coerceIn(Int.MIN_VALUE.toDouble(), Int.MAX_VALUE.toDouble()).toInt() }
                 val dl = longArrayOf(b.size.toLong())
