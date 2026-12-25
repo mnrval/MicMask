@@ -131,6 +131,8 @@ class LiveFloatService : Service() {
     private var volDragging = false
     private var sfxStartMs = 0L
     private var lastDeckId = ""
+    /** Penjadwalan deckTick sendiri — Handler.hasCallbacks baru publik di API 29而 minSdk 26（feedback maintainer di PR #28） */
+    private var deckTickScheduled = false
 
     /** v2 3C：搜索 debounce ~150ms（纯内存 contains，无 IO；重建只动网格与 chip，搜索框本体不重建 → 焦点/IME 不断） */
     private val queryRun = Runnable {
@@ -142,6 +144,7 @@ class LiveFloatService : Service() {
     /** v2 3C：deck 进度节流 250ms——仅 sfxPlaying && expanded 时走表；LOOP 时取模回绕 */
     private val deckTick = object : Runnable {
         override fun run() {
+            deckTickScheduled = false
             val st = vm()?.state?.value
             val playing = st?.sfxPlaying
             if (playing == null || !expanded) { stopDeckTick(); return }
@@ -152,11 +155,13 @@ class LiveFloatService : Service() {
                 if (::deckProgress.isInitialized) deckProgress.progress = (frac * 1000).toInt().coerceIn(0, 1000)
                 if (::deckPct.isInitialized) deckPct.text = "${(frac * 100).toInt()}%"
             }
+            deckTickScheduled = true
             h.postDelayed(this, 250)
         }
     }
-    private fun startDeckTick() { if (!h.hasCallbacks(deckTick)) h.postDelayed(deckTick, 250) }
+    private fun startDeckTick() { if (!deckTickScheduled) { deckTickScheduled = true; h.postDelayed(deckTick, 250) } }
     private fun stopDeckTick() {
+        deckTickScheduled = false
         h.removeCallbacks(deckTick)
         if (::deckProgress.isInitialized) deckProgress.progress = 0
         if (::deckPct.isInitialized) deckPct.text = "—"
@@ -1203,6 +1208,7 @@ class LiveFloatService : Service() {
         h.removeCallbacksAndMessages(null)
         // v2 3C：先置空搜索引用（窗口移除过程中触发的 focus listener 会安全 no-op），再移除窗口
         searchEdit = null; searchClear = null; searchFocused = false
+        deckTickScheduled = false
         root?.let { runCatching { wm.removeViewImmediate(it) } }
         root = null; running = false
         LiveService.refresh(applicationContext)
