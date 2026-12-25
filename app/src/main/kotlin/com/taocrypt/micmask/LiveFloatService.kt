@@ -157,7 +157,8 @@ class LiveFloatService : Service() {
                 } else if (s.durMs > 0) {
                     val el = SystemClock.uptimeMillis() - sfxStartMs
                     val frac = if (st.sfxLoop) (el % s.durMs).toDouble() / s.durMs else (el.toDouble() / s.durMs).coerceAtMost(1.0)
-                    val total = (s.durMs * SoundBoard.SR / 1000).coerceAtLeast(1)
+                    // durMs 是 Long → 采样总数显式 .toInt()（上限 600s×48k = 2880 万，Int 安全）
+                    val total = (s.durMs * SoundBoard.SR / 1000).toInt().coerceAtLeast(1)
                     val pos = (frac * total).toInt().coerceIn(0, total)
                     if (::deckProgress.isInitialized) { deckProgress.max = total; deckProgress.progress = pos }
                     if (::deckTime.isInitialized) deckTime.text = "${mmss(pos)} / ${mmss(total)}"
