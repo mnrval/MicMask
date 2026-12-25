@@ -9,7 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_compile_options(-Wall -Wextra -Wno-unused-parameter -ffunction-sections -fdata-sections)
 add_link_options(-Wl,--gc-sections -Wl,-z,max-page-size=16384)
-set(MM_ZYG_VERSION "5" CACHE STRING "Zygisk 部分版本（App 经 MICMASK_ZYGISK 读到）；build.sh 用 module.prop 的 versionCode 覆盖，必须 = MicInjector.MODULE_BUILD")
+set(MM_ZYG_VERSION "6" CACHE STRING "Zygisk 部分版本（App 经 MICMASK_ZYGISK 读到）；build.sh 用 module.prop 的 versionCode 覆盖，必须 = MicInjector.MODULE_BUILD")
 set(THIRD ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 set(SH ${THIRD}/shadowhook-v2.0.1/shadowhook/src/main/cpp)
 if(NOT EXISTS ${THIRD}/zygisk.hpp OR NOT EXISTS ${SH}/shadowhook.c)
@@ -32,7 +32,7 @@ target_link_options(micmask_loader PRIVATE -Wl,--exclude-libs,ALL)
 target_link_libraries(micmask_loader log dl)
 
 # lib/arm64-v8a/libmicmask_zyg.so
-add_library(micmask_zyg SHARED backend.cpp opensl.cpp)
+add_library(micmask_zyg SHARED backend.cpp opensl.cpp shhost.cpp)
 target_include_directories(micmask_zyg PRIVATE ${THIRD})
 target_compile_options(micmask_zyg PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
 # ShadowHook 挂 linker 时会 dlopen libshadowhook_nothing.so：backend.cpp 的包装按模块里的描述符加载

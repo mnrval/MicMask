@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="1024" height="1024"><defs><clipPath id="r"><rect width="108" height="108" rx="24"/></clipPath></defs><g clip-path="url(#r)">
+  <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="108" y2="108">
+    <stop offset="0" stop-color="#1E1B3A"/><stop offset="0.6" stop-color="#120F24"/><stop offset="1" stop-color="#2A0E2A"/></linearGradient>
+    <radialGradient id="h" gradientUnits="userSpaceOnUse" cx="54" cy="46" r="40"><stop offset="0" stop-color="#8B5CF6" stop-opacity="0.35"/><stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/></radialGradient></defs>
+  <rect width="108" height="108" fill="url(#g)"/><rect width="108" height="108" fill="url(#h)"/>
+<g transform="translate(54 54.5) scale(0.68) translate(-54 -52.5)">
+  <defs>
+    <linearGradient id="mk" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1E1B4B"/><stop offset="1" stop-color="#3B0764"/>
+    </linearGradient>
+  </defs>
+  <!-- stand -->
+  <path d="M36 52 a18 18 0 0 0 36 0" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <line x1="54" y1="70" x2="54" y2="79" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <line x1="45" y1="80" x2="63" y2="80" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- mic capsule -->
+  <rect x="42" y="25" width="24" height="40" rx="12" fill="#FFFFFF"/>
+  <!-- grille lines lower part -->
+  <g stroke="#C7D2FE" stroke-width="1.6" stroke-linecap="round">
+    <line x1="47" y1="53" x2="61" y2="53"/><line x1="47" y1="57.5" x2="61" y2="57.5"/>
+  </g>
+  <!-- masquerade mask across head -->
+  <path d="M30 37 C34 31 44 31 49 35 C51 36.5 52.5 37 54 37 C55.5 37 57 36.5 59 35 C64 31 74 31 78 37
+           C77 44 72 48 65 47 C60 46.4 57.5 44 54 44 C50.5 44 48 46.4 43 47 C36 48 31 44 30 37 Z"
+        fill="url(#mk)" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>
+  <ellipse cx="42.5" cy="39.6" rx="5" ry="3" fill="#F9A8D4"/>
+  <ellipse cx="65.5" cy="39.6" rx="5" ry="3" fill="#F9A8D4"/>
+  <!-- sound waves -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" opacity="0.85">
+    <path d="M24 46 q-4 6 0 12"/><path d="M84 46 q4 6 0 12"/>
+  </g>
+</g></g></svg>

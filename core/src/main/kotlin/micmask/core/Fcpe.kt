@@ -23,6 +23,7 @@ object FcpeMel {
     const val HOP = 160
     const val N_MELS = 128
     private const val BINS = N_FFT / 2 + 1
+    private const val PAD_LEFT = (N_FFT - HOP) / 2
     private const val CLAMP = 1e-5
 
     fun frames(n: Int) = n / HOP + 1
@@ -70,33 +71,83 @@ object FcpeMel {
     }
 
     /** 16 kHz 单声道 → log-mel，按 [T][128] 展平（T = [frames]） */
-    fun logMel(x: FloatArray): FloatArray {
+    fun logMel(x: FloatArray): FloatArray = calculate(x, null, IntRange.EMPTY, 0)
+
+    /** Owned by one feature worker. The returned spectrum must be treated as read-only. */
+    class Sliding {
+        private var input = FloatArray(0)
+        private var spectrum: FloatArray? = null
+        private var scratch: Scratch? = null
+
+        fun reset() { spectrum = null; input = FloatArray(0) }
+
+        /** The caller must finish reading before borrowing again on the same worker. */
+        fun borrowLogMel(x: FloatArray, advance: Int): FloatArray {
+            val size = frames(x.size) * N_MELS
+            val work = scratch?.takeIf { it.out.size == size } ?: Scratch(size).also { scratch = it }
+            return update(x, advance, work)
+        }
+
+        private fun update(x: FloatArray, advance: Int, work: Scratch): FloatArray {
+            // FCPE is asymmetric: each FFT reads [center - 432, center + 591].
+            // Verify the decimated PCM itself, including after gating or denoise changes.
+            val shared = matchingInteriorFrames(input, x, advance, HOP, PAD_LEFT, N_FFT - PAD_LEFT - 1)
+            val next = calculate(x, spectrum, shared, advance / HOP, work)
+            if (input.size != x.size) input = FloatArray(x.size)
+            x.copyInto(input)
+            spectrum = next
+            return next
+        }
+    }
+
+    private class Scratch(size: Int) {
+        val out = FloatArray(size)
+        val re = DoubleArray(N_FFT)
+        val im = DoubleArray(N_FFT)
+    }
+
+    private fun calculate(x: FloatArray, previous: FloatArray?, shared: IntRange, shift: Int,
+                          work: Scratch? = null): FloatArray {
         val n = x.size
         require(n > 1) { "音频太短" }
-        val pl = (N_FFT - HOP) / 2
+        val pl = PAD_LEFT
         val pr = max((N_FFT - HOP + 1) / 2, N_FFT - n - pl)
         val refl = pr < n
         val len = n + pl + pr
         val nf = 1 + (len - N_FFT) / HOP
         val t = frames(n)
-        val out = FloatArray(t * N_MELS)
-        val re = DoubleArray(N_FFT); val im = DoubleArray(N_FFT)
+        val out = work?.out ?: FloatArray(t * N_MELS)
+        if (previous != null && !shared.isEmpty()) {
+            previous.copyInto(out, shared.first * N_MELS, (shared.first + shift) * N_MELS,
+                (shared.last + shift + 1) * N_MELS)
+        }
+        val re = work?.re ?: DoubleArray(N_FFT)
+        val im = work?.im ?: DoubleArray(N_FFT)
+        val window = hann
         val f = fb
         for (fr in 0 until min(nf, t)) {
+            if (fr in shared) continue
             val base = fr * HOP - pl
             for (i in 0 until N_FFT) {
                 val j = base + i
                 val s = if (j in 0 until n) x[j].toDouble() else if (refl) x[reflect(j, n)].toDouble() else 0.0
-                re[i] = s * hann[i]; im[i] = 0.0
+                re[i] = s * window[i]; im[i] = 0.0
             }
             Fft.fft(re, im)
+            // Adjacent filters share bins. Cache each magnitude in the consumed FFT row.
+            if (work != null) for (b in 0 until BINS)
+                re[b] = sqrt(re[b] * re[b] + im[b] * im[b] + 1e-9)
             val o = fr * N_MELS
             for (m in 0 until N_MELS) {
                 val row = f.weights[m]
                 if (row.isEmpty()) { out[o + m] = ln(CLAMP).toFloat(); continue }
                 val s0 = f.start[m]
                 var acc = 0.0
-                for (k in row.indices) { val b = s0 + k; acc += row[k] * sqrt(re[b] * re[b] + im[b] * im[b] + 1e-9) }
+                if (work != null) {
+                    for (k in row.indices) acc += row[k] * re[s0 + k]
+                } else {
+                    for (k in row.indices) { val b = s0 + k; acc += row[k] * sqrt(re[b] * re[b] + im[b] * im[b] + 1e-9) }
+                }
                 out[o + m] = ln(max(acc, CLAMP)).toFloat()
             }
         }

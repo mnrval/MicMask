@@ -1,0 +1,2 @@
+RNNoise v0.1.1（https://github.com/xiph/rnnoise ，tag v0.1.1），BSD-3-Clause，见同目录 COPYING。
+未改源码；去掉 rnn_reader.c（读外部模型，用不到）与训练脚本。MicMask 用于虚拟声卡 / 普通变声的输入降噪（jni_rnnoise.c）。

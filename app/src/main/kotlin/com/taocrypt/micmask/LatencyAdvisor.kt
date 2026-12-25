@@ -149,6 +149,8 @@ data class LatencySnapshot(
     val bg: PhaseStats? = null,
     /** 2.1.4-alpha.2：最近一次被判定「丢块多且大核被限频」的目标应用（注入服务的目标窗口小结），没有为 null */
     val slowApp: SlowAppInfo? = null,
+    /** 延迟高反馈 12-21：声码器设为 NPU，但这次 NPU 声码器没用上（改用 NEON / ORT），见 [LatencyAdvisor.npuVocMissing] */
+    val npuVocFailed: Boolean = false,
 )
 
 /** 注入服务状态字段 slow=包名,丢块率,大核MHz,频率比%,27版调度 解析结果 */
@@ -180,7 +182,10 @@ enum class LatVerdict { NO_DATA, BUFFER_BOUND, MARGINAL, COMPUTE_BOUND }
 enum class LatTip {
     /** 2.1.4-alpha.2：某个目标应用在前台录音时丢块多且大核被限频 */
     APP_THROTTLED,
-    THROTTLED, FASTER_TIER, CHIP_UPGRADE, USE_LINK, POWER_SAVE_OFF, COOL_DOWN, CHARGE, CLEAR_BG,
+    THROTTLED,
+    /** 延迟高反馈 12-21：声码器设为 NPU 却没用上，先把声码器改「自动」并重新测速（比劝换手机更有用） */
+    NPU_VOCODER,
+    FASTER_TIER, CHIP_UPGRADE, USE_LINK, POWER_SAVE_OFF, COOL_DOWN, CHARGE, CLEAR_BG,
     BG_LOCK_RECENTS, BATTERY_OPT, BG_FLOAT, BG_GAME_QUALITY, LIGHT_VOICE, WIRED,
 }
 
@@ -317,7 +322,9 @@ object LatencyAdvisor {
         val fasterOk = ft >= 0 && v == LatVerdict.BUFFER_BOUND
         if (s.slowApp != null) tips += LatTip.APP_THROTTLED
         if (throttled) tips += LatTip.THROTTLED
-        if (high && chipLimited) tips += LatTip.CHIP_UPGRADE           // 实时率接近 / 超过 1：换手机置顶
+        // NPU 声码器没用上：先改声码器设置、重新测速；这时「换手机」往后放（不在最前）
+        if (s.npuVocFailed) tips += LatTip.NPU_VOCODER
+        if (high && chipLimited && !s.npuVocFailed) tips += LatTip.CHIP_UPGRADE           // 实时率接近 / 超过 1：换手机置顶
         if (fasterOk) tips += LatTip.FASTER_TIER
         if (chipLimited) tips += LatTip.CHIP_UPGRADE
         if (high || chipLimited || bw || (rtf != null && rtf >= LatencyRules.RTF_UNKNOWN_CHIP)) tips += LatTip.USE_LINK
@@ -356,6 +363,13 @@ object LatencyAdvisor {
     /** 状态行「流畅 / 偏慢」：true = 流畅 */
     fun fluent(rtf: Float, recentDrops: Long): Boolean = rtf < LatencyRules.FLUENT_RTF_MAX && recentDrops == 0L
 
+    /**
+     * 声码器设为 NPU（[vocSetting] = 3）、正在变声、档位说明带「NPU 声码器不可用」标记（引擎退到 NEON / ORT 时写）→ 这次没用上 NPU 声码器。
+     * 只认标记：降档后的说明不写声码器，不能靠「没有 NPU 声码器字样」判断
+     */
+    fun npuVocMissing(vocSetting: Int, live: Boolean, bench: String): Boolean =
+        vocSetting == 3 && live && bench.contains(NpuVocFallback.NOTE)
+
     /** 写日志 / 导出用的一行摘要（中文，不翻译） */
     fun logLine(s: LatencySnapshot, r: LatencyReport): String = buildString {
         append("芯片=").append(listOfNotNull(s.socModel, s.hardware, s.board).filter { it.isNotBlank() }.joinToString("/").ifEmpty { "?" }).append("(").append(r.chip).append(")")
@@ -370,6 +384,7 @@ object LatencyAdvisor {
         append(" 内存可用=").append(s.availMemMb ?: "-").append("/").append(s.totalMemMb ?: "-").append("MB low=").append(s.lowMemory ?: "-").append(" 本进程PSS=").append(s.procPssMb ?: "-").append("MB")
         append(" 本进程CPU=").append(s.procCpuPct?.let { "%.0f%%".format(it) } ?: "-").append(" 系统CPU=").append(s.sysCpuPct?.let { "%.0f%%".format(it) } ?: "不可读")
         append(" 输出=").append(s.output)
+        append(" NPU声码器未用上=").append(s.npuVocFailed)
         append(" 限频应用=").append(s.slowApp?.let { "${it.pkg}/丢块${it.dropPct}%/大核${it.bigMhz}MHz(${it.freqPct}%)/${if (it.sched27) "27版" else "PR3"}" } ?: "-")
         append(" | 前台=").append(phase(s.fg)).append(" 后台=").append(phase(s.bg)).append(" 后台明显更差=").append(r.bgWorse)
         append(" | 各项=").append(r.findings.joinToString(",") { "${it.item}:${it.level}" })

@@ -277,6 +277,15 @@ object L {
                 z.write(collectLogcat(logcatLines).toByteArray(Charsets.UTF_8))
                 z.closeEntry()
             }
+            // fb-0038：有 Shizuku / root 时附系统音频状态（录音会话、注入策略、输入线程、录屏相关进程），排查别的应用录音卡住用
+            if (logcatLines > 0) runCatching {
+                val st = collectAudioState(if (logcatLines >= 20000) 300_000 else 60_000)
+                if (st.isNotEmpty()) {
+                    z.putNextEntry(ZipEntry("audio-state.txt"))
+                    z.write(st.toByteArray(Charsets.UTF_8))
+                    z.closeEntry()
+                }
+            }
         }
     }
 
@@ -319,7 +328,16 @@ object L {
             val pkg = BuildConfig.APPLICATION_ID
             val keys = mutableListOf(" $pid ", pkg.replace(".", "\\."), "MicMask", "FATAL", "AndroidRuntime", " DEBUG ", "[Tt]ombstone", "crash_dump", "libc ",
                 "AudioFlinger", "AudioPolicy", "AudioRecord", "AudioService", "AudioDeviceBroker", "AudioSystem", "APM_", "audio_hw", "BtHelper", "[Bb]luetooth.*([Ss]co|SCO|[Hh]fp|HFP|[Hh]eadset|LeAudio|LE_AUDIO)",
-                "ActivityManager", "lmkd", "LowMemoryKiller", "ApplicationExitInfo")
+                "ActivityManager", "lmkd", "LowMemoryKiller", "ApplicationExitInfo",
+                // fb-0038（系统录屏「录制声音」结束后卡住不出文件）：录屏 / 录像 / 编码封装链路
+                "MediaRecorder", "StagefrightRecorder", "AudioSource", "MPEG4Writer", "MediaMuxer", "MediaCodec", "CCodec", "Codec2", "ACodec",
+                "[Ss]creen[Rr]ecord", "[Ss]mart[Ss]hot", "RecordService", "MediaProjection", "AudioPlaybackCapture", "RemoteSubmix", "r_submix")
+            // 同上：音频服务、编解码服务、录屏相关进程的全部日志（按 PID 列匹配；进程名里带 record / screen / smartshot 的都算）
+            runCatching {
+                inj.shellCmd("ps -A -o PID,NAME 2>/dev/null | grep -iE 'audioserver|media\\.(codec|swcodec)|mediaserver|record|screen|smartshot' | grep -v micmask")
+                    .lineSequence().mapNotNull { it.trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull() }.distinct().take(20)
+                    .forEach { keys += " $it " }
+            }
             // 进程内供音白名单里的包名（只留合法包名字符；点转义）
             com.taocrypt.micmask.inject.TargetSpec.pkgs(inj.zygTargets).filter { t -> t.isNotEmpty() && t.all { it.isLetterOrDigit() || it == '.' || it == '_' } }.take(30).forEach { keys += it.replace(".", "\\.") }
             val pat = keys.joinToString("|")
@@ -334,6 +352,32 @@ object L {
         val props = listOf("persist.sys.log.ctrl", "persist.log.tag", "log.tag", "persist.logd.size", "ro.logd.kernel", "persist.vivo.log.enable", "sys.vivo.log", "ro.vivo.product.release.name")
             .joinToString(" ") { k -> "$k=${run("getprop", k).second.trim().ifEmpty { "-" }}" }
         sb.append("# 推断：系统没有给本 App 保留日志（部分厂商默认关闭日志，vivo/iQOO 可在拨号盘输入 *#*#112#*#* 打开日志开关后重现问题再导出）。相关属性：$props\n")
+        return sb.toString()
+    }
+
+    /**
+     * fb-0038：系统音频状态快照（只在有 Shizuku / root 时；没有就返回空串、不进包）。以 shell 身份跑：
+     *  - dumpsys media.audio_policy（录音客户端、AudioPolicy 注入规则 / mix、输入）、dumpsys media.audio_flinger（输入线程与客户端）
+     *  - dumpsys audio 里录音相关的段落、录屏 / 编解码相关进程（ps）、录屏前台服务（dumpsys activity services 只取相关包）
+     * 每段最多 [cap] 字节；蓝牙 / 设备 MAC 地址打码（只留末两段）。导出那一刻抓，卡住时导出就能看到谁还占着录音。
+     */
+    private fun collectAudioState(cap: Int): String {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        if (!runCatching { inj.shizukuRunning() }.getOrDefault(false)) return ""
+        val mac = Regex("(?i)\\b([0-9a-f]{2}[:-]){3}([0-9a-f]{2})[:-]([0-9a-f]{2}[:-][0-9a-f]{2})\\b")
+        fun sec(title: String, cmd: String): String {
+            val out = runCatching { inj.shellCmd(cmd) }.getOrElse { "ERR ${it.message}" }.replace(mac, "XX:XX:XX:XX:\$3")
+            val body = if (out.length > cap) out.take(cap) + "\n…（截断，原长 ${out.length} 字符）" else out
+            return "===== $title =====\n# $cmd\n${body.ifBlank { "（输出为空）" }}\n\n"
+        }
+        val sb = StringBuilder()
+        sb.append("# 系统音频状态（以 shell 身份经 Shizuku/root 抓取，导出时刻 ")
+            .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date())).append("）\n\n")
+        sb.append(sec("录屏 / 音频 / 编解码相关进程", "ps -A -o PID,PPID,UID,S,NAME 2>/dev/null | grep -iE 'audioserver|media\\.(codec|swcodec)|mediaserver|record|screen|smartshot|micmask'"))
+        sb.append(sec("录屏相关前台服务", "dumpsys activity services 2>/dev/null | grep -iE -A4 'ServiceRecord.*(record|screen|smartshot)' | head -n 120"))
+        sb.append(sec("dumpsys audio（录音相关）", "dumpsys audio 2>/dev/null | grep -iE -B1 -A12 'record|capture' | head -n 400"))
+        sb.append(sec("dumpsys media.audio_policy", "dumpsys media.audio_policy 2>/dev/null"))
+        sb.append(sec("dumpsys media.audio_flinger", "dumpsys media.audio_flinger 2>/dev/null"))
         return sb.toString()
     }
 

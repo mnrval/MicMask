@@ -257,7 +257,8 @@ object MeanVc2Store {
 
     /**
      * 手动导入一个 MeanVC2 文件：流式写到 <目标>.part 同时算 sha256，按内置表（[Mv2Import]）校验 size + sha256，
-     * 通过才改名到 dir 下对应路径；不符删掉 .part 并返回哪里不对。不在这里写 .ok*.json（见 [finishImport]）。
+     * 通过才改名到 dir 下对应路径；不符删掉 .part 并返回哪里不对。实时套装 / 编码器不在这里写 .ok*.json（见 [finishImport]）；
+     * 高频补全模型（[Mv2Import.SR]，「导入模型」按钮）每个集合只有一个文件，通过后直接写该集合的 .ok_<集合>.json。
      */
     fun importOne(ctx: Context, spec: Mv2Import.Spec, input: java.io.InputStream, tick: (Long) -> Unit = {}): Imported {
         val dst = File(dir(ctx), spec.path); dst.parentFile?.mkdirs()
@@ -267,13 +268,21 @@ object MeanVc2Store {
         if (bad != null) {
             tmp.delete()
             L.w("MeanVC2 手动导入：${spec.name} 校验不符（$bad：${n} 字节 sha256 ${sha.take(12)}…，应为 ${spec.size} 字节 ${spec.sha256.take(12)}…）")
-            return Imported(spec, if (bad == "size") tr("{0} 大小不对（{1} 字节，应为 {2} 字节），可能没下完整或不是官方文件", spec.name, n, spec.size)
-                else tr("{0} 内容校验不符（sha256 不同），不是官方文件或已损坏", spec.name))
+            return Imported(spec, if (bad == "size") {
+                    if (spec.srSet != null) tr("{0} 大小不对（{1} 字节，应为 {2} 字节），不是官方文件或已损坏", spec.name, n, spec.size)
+                    else tr("{0} 大小不对（{1} 字节，应为 {2} 字节），可能没下完整或不是官方文件", spec.name, n, spec.size)
+                } else tr("{0} 内容校验不符（sha256 不同），不是官方文件或已损坏", spec.name))
         }
-        if (spec.speaker) speakerMeta(ctx).delete() else meta(ctx).delete()
+        when {
+            spec.srSet != null -> srMeta(ctx, spec.srSet).delete()
+            spec.speaker -> speakerMeta(ctx).delete()
+            else -> meta(ctx).delete()
+        }
         OrtLoad.dropCache(dst)
         dst.delete()
         if (!tmp.renameTo(dst)) { tmp.delete(); return Imported(spec, tr("改名失败：{0}", dst.name)) }
+        // 高频补全集合都只有一个文件：校验通过即写下载完成时同样的 .ok_<集合>.json（路径 → 大小），srFile / srReady 立刻认得
+        if (spec.srSet != null) srMeta(ctx, spec.srSet).writeText(JSONObject().put(spec.path, spec.size).toString())
         L.i("MeanVC2 手动导入：${spec.name} 校验通过（${n shr 20} MB）→ ${spec.path}")
         return Imported(spec, null)
     }

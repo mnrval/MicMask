@@ -4,10 +4,14 @@
 //  - MicMask 自身：setenv MICMASK_ZYGISK=<版本>（App 用 Os.getenv 判断模块的 Zygisk 部分已生效），然后卸载
 //  - 白名单进程：直接 open + mmap /dev/micmask/{pcm,stat}（随后关 fd，映射在特化后仍有效，进程里不留 root fd），
 //    认领一个消费者槽，按 fd 加载后端 .so、初始化 ShadowHook，postAppSpecialize 里安装录音 hook
+//  - 构建 6：字节系应用（shpath.h planFor）不初始化内嵌 ShadowHook（一个进程只能有一份，见 bytedance/android-inline-hook#109），
+//    后端只挂 JNI，等应用自带的 ShadowHook 就绪后借用它（详见 backend.cpp 开头）
 // 结构参照 GlassMic（lm060719/glassmic-module，GPL-3.0）native/zygisk_module.cpp；去掉了 companion / daemon。
 #include <sys/types.h>
 #include "zygisk.hpp"
 #include "micmask_shm.h"
+#include "shpath.h"
+#include "zmark.h"
 #include <android/dlext.h>
 #include <android/log.h>
 #include <cerrno>
@@ -24,35 +28,15 @@
 #include <unistd.h>
 
 #ifndef MM_ZYG_VERSION
-#define MM_ZYG_VERSION "5"   // = module.prop versionCode = App MicInjector.MODULE_BUILD（micmask_shm.h 的 MM_MODULE_BUILD 是共享内存头的构建号，布局没变仍为 3）
+#define MM_ZYG_VERSION "6"   // = module.prop versionCode = App MicInjector.MODULE_BUILD（micmask_shm.h 的 MM_MODULE_BUILD 是共享内存头的构建号，布局没变仍为 3）
 #endif
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "MicMaskZyg", __VA_ARGS__)
 
 namespace {
 constexpr const char* SELF_PKG = "com.taocrypt.micmask";
-// 2.1.4：Zygisk 阶段标记（开机诊断用）。post-fs-data.sh 建 /dev/micmask/zyg（0666，micmask_shm 标签），service.sh 收进诊断目录。
-// 只在 system_server 分叉、MicMask 自身、命中白名单 / 被硬拒绝 / 加载失败时各写一行，单次 open+write+close，文件超过 64 KB 不再写。
-constexpr const char* ZYG_MARK = "/dev/micmask/zyg";
-
-void zmark(const char* fmt, ...) {
-    int fd = open(ZYG_MARK, O_WRONLY | O_APPEND | O_CLOEXEC);
-    if (fd < 0) return;
-    struct stat st {};
-    if (fstat(fd, &st) != 0 || st.st_size > 65536) { close(fd); return; }
-    char b[320];
-    int n = snprintf(b, sizeof(b), "%ld %d ", long(time(nullptr)), int(getpid()));
-    if (n < 0) n = 0;
-    va_list ap;
-    va_start(ap, fmt);
-    int m = vsnprintf(b + n, sizeof(b) - size_t(n), fmt, ap);
-    va_end(ap);
-    if (m > 0) n += m;
-    if (n > int(sizeof(b)) - 2) n = int(sizeof(b)) - 2;
-    b[n++] = '\n';
-    ssize_t w = write(fd, b, size_t(n));
-    (void)w;
-    close(fd);
-}
+// 2.1.4：Zygisk 阶段标记（开机诊断用）见 zmark.h（构建 6 起 loader 与后端共用）。
+// 只在 system_server 分叉、MicMask 自身、命中白名单 / 被硬拒绝 / 加载失败、选路径时各写一行。
+using mm::zmark;
 
 // 2.1.4：关键系统进程硬拒绝名单——不管白名单写了什么都不加载（进程内供音一旦在这些进程里崩溃，会卡开机或触发 RescueParty 重启 / 恢复出厂提示）。
 // 与 App 侧 inject/ZygDeny.kt 保持一致（App 界面同步过滤；App 写白名单时也会剔除）。
@@ -261,14 +245,21 @@ public:
         auto bind = reinterpret_cast<void (*)(const mm::MmPcm*, mm::MmSlot*)>(dlsym(backend_, "mm_zyg_bind"));
         auto meta = reinterpret_cast<void (*)(JNIEnv*, void*)>(dlsym(backend_, "mm_zyg_metadata"));
         auto prepare = reinterpret_cast<int (*)(int)>(dlsym(backend_, "mm_zyg_prepare"));
+        auto plan = reinterpret_cast<void (*)(const char*, int)>(dlsym(backend_, "mm_zyg_plan"));
         install_ = reinterpret_cast<void (*)()>(dlsym(backend_, "mm_zyg_install"));
-        if (!bind || !meta || !prepare || !install_) { fail(2002); return; }
+        if (!bind || !meta || !prepare || !plan || !install_) { fail(2002); return; }
+        const mm::ShPlan p = mm::planFor(base);
+        const long long t0 = mm::monoUs();
         bind(pcm, slot_);
+        plan(name, p);
         meta(env_, api_);
+        const long long t1 = mm::monoUs();
         int e = prepare(nothing);
         if (nothing >= 0) close(nothing);
         if (e != 0 && slot_) slot_->error.store(uint32_t(e));
-        zmark("prepared %s e=%d", name, e);
+        // plan=defer：字节系，没初始化内嵌 ShadowHook；jni_ms = 挂 JNI 的耗时，prep_ms = prepare（内嵌路径含 shadowhook_init）
+        zmark("prepared %s e=%d plan=%s jni_ms=%.1f prep_ms=%.1f", name, e, p == mm::PLAN_DEFER ? "defer" : "embedded",
+              (t1 - t0) / 1000.0, (mm::monoUs() - t1) / 1000.0);
         selected_ = true;
     }
 

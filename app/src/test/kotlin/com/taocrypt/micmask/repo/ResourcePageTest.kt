@@ -41,4 +41,10 @@ class ResourcePageTest {
         assertEquals(listOf("gptsovits-voice"), ResourcePage.anchors(DownloadTopic.refine(DownloadNetHint.TOPIC_TTS, "ref/zh_female.refbin")))
         assertEquals(listOf("gptsovits-base"), ResourcePage.anchors(DownloadTopic.refine(DownloadNetHint.TOPIC_TTS, "t2s_decoder.onnx")))
     }
+
+    /** test13：虚拟声卡类目锚点与官网 site/resources 的 id 一致 */
+    @Test fun vscAnchor() {
+        assertEquals("vsc", ResourcePage.VSC)
+        assertEquals("https://micmask.taocrypt.com/resources/?r=vsc#vsc", ResourcePage.url(ResourcePage.VSC))
+    }
 }

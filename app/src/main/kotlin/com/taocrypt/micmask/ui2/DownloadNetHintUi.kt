@@ -31,6 +31,7 @@ internal fun resourceName(anchor: String): String = when (anchor) {
     ResourcePage.TTS_VOICE -> tr("GPT-SoVITS 音色模型")
     ResourcePage.SOUNDPACK -> tr("音效包")
     ResourcePage.SHIZUKU -> tr("Shizuku 最新版")
+    ResourcePage.VSC -> tr("虚拟声卡")
     else -> anchor
 }
 

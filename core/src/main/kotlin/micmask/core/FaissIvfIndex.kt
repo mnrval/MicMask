@@ -110,6 +110,16 @@ class FaissIvfIndex private constructor(
                 }
             }
         }
+        // A sparse list never reaches the full-k insertion-sort branch above.
+        // Sort only its valid pairs; keep padding and stable equal-distance order.
+        if (filled < k) {
+            for (a in 1 until filled) {
+                val dv = dists[a]; val iv = idxs[a]
+                var b = a - 1
+                while (b >= 0 && dists[b] > dv) { dists[b + 1] = dists[b]; idxs[b + 1] = idxs[b]; b-- }
+                dists[b + 1] = dv; idxs[b + 1] = iv
+            }
+        }
         return Result(dists, idxs)
     }
 

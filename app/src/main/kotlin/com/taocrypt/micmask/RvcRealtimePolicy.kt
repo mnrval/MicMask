@@ -357,9 +357,23 @@ object RvcBacklog {
 
     /** alpha.8（ph-1645）：目标 App 没在录音、或开麦后 [HOLD_AFTER_OPEN_MS] 内，说话段上限放宽到 [HOLD_LIMIT_MS]（只压静音，不丢说话），
      *  免得按语音键前说的话被当成「最旧积压」丢掉；超过这个仍丢（防止无限积压） */
-    const val HOLD_LIMIT_MS = 2500   // 输入环 micRing 只有 3 s，再大就变成环覆盖丢最旧
+    /** 断音反馈 12-22：原为 2500（输入环 3 s）。MT6991 NPU 卡约 3 s 时取数线程在等在途名额，3 s 的环直接被覆盖，
+     *  放宽等于不存在。现在输入环加大到 [MIC_RING_MS]，放宽到 4 s：一次约 3 s 的卡顿后积压还在上限内，留出 2 s 给环 */
+    const val HOLD_LIMIT_MS = 4000
     const val HOLD_AFTER_OPEN_MS = 2000L
+    /** 注入进程录音环 micRing 的长度（原 3 s）。只多占约 288 KB；平时积压不到 1 块，只有卡顿时才用到 */
+    const val MIC_RING_MS = 6000
     fun holdSamples(rate: Int): Int = rate * HOLD_LIMIT_MS / 1000
+
+    /** 冷启动加载期间录音保留多少（alpha.8 起首次冷启动最多 1 s）。外部模式、目标 App 还没在录音（比如还没按语音键）时
+     *  放宽到 [START_KEEP_HOLD_MS]：这时输出没人听，多留的延迟会被开麦裁剪 / 积压处理收回；其余情况仍最多 1 s，重载仍全丢 */
+    const val START_KEEP_MS = 1000
+    const val START_KEEP_HOLD_MS = 2500
+    fun startKeepSamples(first: Boolean, stale: Int, external: Boolean, targetRec: Int, rate: Int): Int {
+        if (!first || stale <= 0 || rate <= 0) return 0
+        val ms = if (external && targetRec == 0) START_KEEP_HOLD_MS else START_KEEP_MS
+        return minOf(stale, rate * ms / 1000)
+    }
     /** [rec] 目标录音数（-1 = 不知道 / 不适用）；[sinceOpenMs] 距最近一次开麦（0→≥1）毫秒，没有为 Long.MAX_VALUE */
     fun hold(rec: Int, sinceOpenMs: Long): Boolean = rec == 0 || (rec > 0 && sinceOpenMs < HOLD_AFTER_OPEN_MS)
 

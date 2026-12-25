@@ -42,6 +42,62 @@ mobile-rvc 的解码器结构又移植自 RVC（mobile-rvc 的 THIRD_PARTY_NOTIC
 >
 > （许可条款与上文 MIT 相同）
 
+## 第三方组件 · 虚拟声卡
+
+### libjamesdsp（GPL-2.0，按「任一版本」以 GPL-3.0 随附）与 RootlessJamesDSP（GPL-3.0）
+
+声卡「高级」卡的 JamesDSP 引擎（`app/src/main/cpp/jamesdsp/`，编译为单独的 `libmicmask_jdsp.so`，只在启用该卡时加载）随附
+libjamesdsp 源码副本，上游作者 James Fung（[james34602/JamesDSPManager](https://github.com/james34602/JamesDSPManager)），
+取自 [Audio4Linux/JDSP4Linux](https://github.com/Audio4Linux/JDSP4Linux)（含 ThePBone/JamesDSPManager extensions 分支 subtree 与
+EELStdOutExtension，Tim Schneeberger）。上游文件未修改，版权头原样保留；GPL-2.0 原文见 `app/src/main/cpp/jamesdsp/LICENSE`，
+来源与逐文件许可见 `app/src/main/cpp/jamesdsp/README.micmask`。上游文件头未限定版本，按 GPL-2.0 第 9 节，MicMask 以 GPL-3.0 发布整个程序。
+JNI 封装（`jni_jamesdsp.c`）与 JamesDSP 预设导入（`JdspPresetImport.kt`）的接口思路参考
+[ThePBone/RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP)（GPL-3.0，Tim Schneeberger），代码自写、未复制。
+声卡效果链里电子管、动态低音、限幅阈值 / 释放的思路同样参考 JamesDSP，代码自写。
+
+### RNNoise（BSD-3-Clause）
+
+声卡「清理」卡的降噪与噪声门 / AGC 的语音判定（`app/src/main/cpp/rnnoise/`，RNNoise v0.1.1，[xiph/rnnoise](https://github.com/xiph/rnnoise)）
+随 APK 附带，源码未改动。全文见 `notices/RNNoise-BSD-3.txt`（与 `app/src/main/cpp/rnnoise/COPYING` 相同）：
+
+> rnnoise — https://github.com/xiph/rnnoise
+> BSD-3-Clause, Copyright (c) 2017, Mozilla; Copyright (c) 2007-2017, Jean-Marc Valin; Copyright (c) 2005-2017, Xiph.Org Foundation; Copyright (c) 2003-2004, Mark Borgerding
+
+### kX Project（GPL-2.0 或更高，以 GPL-3.0 随附）
+
+声卡「kX 机架」（`app/src/main/cpp/kx/`、`app/src/main/kotlin/com/taocrypt/micmask/kx/`）：FX8010 指令语义、LOG/EXP 算法与 SKIP/CCR 用法
+依据 [kxproject/kx-audio-driver](https://github.com/kxproject/kx-audio-driver) 的 `h/interface/dsp.h`、`dspnames.h`、`plgmath.h` 与 `www/help/dane.htm`，
+解释器为自写代码。插件微码表 `app/src/main/assets/kxfx/microcode.txt` 由 `tools/kx/gen_microcode.py` 从 kX 插件源码（`da_*.cpp`）抽取，
+每个插件的原版权行（含部分 APS 插件的 “E-mu Systems/Creative Technology, Ltd.” 行）原样保留在该文件的 `P` 行；
+`kx/KxPlugins.kt` 的参数换算按 kX 插件 C++ 源码逻辑移植。kX 许可证全文见 `notices/kX-Project-GPL-2.txt`：
+
+> kX Project Audio Driver, DSP Effects and utilities, kX SDK
+> Copyright (c) 2001-2014 Eugene Gavrilov and others. GNU GPL v2 or (at your option) any later version.
+
+### MicUp（MIT）
+
+声卡重模块（RNNoise、15 段 EQ、JamesDSP）与 AI 输入降噪 GTCRN 的「预热后连续超预算自动旁路、用户重新打开时清零恢复」
+（`app/src/main/kotlin/com/taocrypt/micmask/inject/OverrunGuard.kt`）思路参考 [papergray/MicUp](https://github.com/papergray/MicUp)
+的插件看门狗，代码为 Kotlin 自写、未复制。全文见 `notices/MicUp-MIT.txt`：
+
+> MicUp — https://github.com/papergray/MicUp
+> MIT License, Copyright (c) 2026 Gray
+>
+> （许可条款与上文 MIT 相同）
+
+### Quve（GPL-3.0）与 ViPER4Shizuku（GPL-3.0）· 伴奏抓取
+
+声卡调音台「伴奏 → 抓取播放」的「Quve 方式」（`app/src/main/kotlin/com/taocrypt/micmask/inject/AccCaptureQuve.kt`）与混音规则规划
+（`inject/AccCapPlan.kt` 的 `planMixRules`、`CAPTURED_USAGES`、`NON_CAPTURED_USAGES`、`MAX_CRITERIA_PER_MIX`）改编自
+[nanbeimerco/Quve](https://github.com/nanbeimerco/Quve)（GPL-3.0，v1.11.2 / 提交 54d4720，`AudioLoopbackUserService.kt`）：
+uid 2000 进程内只带 `ROUTE_FLAG_LOOP_BACK` 的播放器回环 AudioPolicy、「排除其余用途」写法（保留拔耳机暂停）与超过 20 条时的退路、
+`excludeMixRule` 排除 uid、`registerAudioPolicyStatic` 注册、`createAudioRecordSink` 拿不到时按 `REMOTE_SUBMIX` + `addr=` + `SUBMIX_FIXED_VOLUME` 自建 sink、
+本进程低延迟 AudioTrack 回放原声。自建 sink 归属 shell 包的做法参考
+[Jirayu-ninl/ViPER4Shizuku](https://github.com/Jirayu-ninl/ViPER4Shizuku) 的 `capture-shizuku`（GPL-3.0，Copyright (C) 2026 TheIceJi）。
+两者与 MicMask 同为 GPL-3.0，借用代码的文件头保留来源与许可说明，许可全文即本仓库 `LICENSE`。
+「scrcpy 方式」（`inject/AccCapture.kt`）思路参考 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy)（Apache-2.0）的 playback 音频源，代码自写、未复制。
+感谢 Quve、ViPER4Shizuku 与 scrcpy 的作者。
+
 ## 第三方组件 · 声纹变声（MeanVC2）
 
 ### MeanVC2 声纹变声（实验，feat/meanvc2；模型按需下载，不随 APK 分发）
@@ -133,6 +189,27 @@ Alkove 的代码与模型权重均以 Apache License 2.0 发布（全文见 `not
 
 > noisereduce — https://github.com/timsainb/noisereduce
 > MIT License, Copyright (c) 2019, Tim Sainburg
+>
+> （许可条款与上文 MIT 相同）
+
+### GTCRN（MIT）与 android-realtime-voice-isolation（MIT）
+
+AI 变声「输入降噪」的默认算法（`core/src/main/kotlin/micmask/core/GtcrnStream.kt`）使用 GTCRN 流式模型
+`core/src/main/resources/micmask/gtcrn.onnx`（352 KB），取自 [Xiaobin-Rong/gtcrn](https://github.com/Xiaobin-Rong/gtcrn) 的
+`stream/onnx_models/gtcrn.onnx`，sha256 `f648b02f2d7ff96ebcb0eec2219688a08ed12fe7e3d50f248605a90eba8cad17`，未改动；
+权重的许可按该仓库整体的 MIT 许可理解。全文见 `notices/GTCRN-MIT.txt`：
+
+> gtcrn — https://github.com/Xiaobin-Rong/gtcrn
+> MIT License, Copyright (c) 2024 Rong Xiaobin
+>
+> （许可条款与上文 MIT 相同）
+
+在 Android 上逐 hop 流式调用这个模型（512 点 sqrt-Hann STFT、hop 256、三个缓存张量跨帧传递、混回原声）的做法参考了
+[sk2andy/android-realtime-voice-isolation](https://github.com/sk2andy/android-realtime-voice-isolation)（MIT），代码为 Kotlin 自写。全文见
+`notices/android-realtime-voice-isolation-MIT.txt`：
+
+> android-realtime-voice-isolation — https://github.com/sk2andy/android-realtime-voice-isolation
+> MIT License, Copyright (c) 2026 André Naumann
 >
 > （许可条款与上文 MIT 相同）
 
@@ -299,7 +376,15 @@ VB-CABLE A+B、C+D 不可分发，MicMask 不附带。VB-CABLE 不是 GPL 软件
 | mobile-rvc：原生 NEON fp16 声码器内核（app/src/main/cpp/vocoder） | MIT（见上文） |
 | mobile-rvc：AI 实时「响度跟随」「共振峰」「相位锁定」的思路与默认值（LiveRvc.kt、PhaseLock.kt，Kotlin 重写，共振峰改为 PSOLA） | MIT（见上文） |
 | RVC WebUI：合成器 / 声码器结构（经 mobile-rvc） | MIT（见 notices/RVC-MIT.txt） |
+| libjamesdsp（james34602/JamesDSPManager，经 JDSP4Linux）：声卡「高级」卡 JamesDSP 引擎（app/src/main/cpp/jamesdsp，libmicmask_jdsp.so） | GPL-2.0，按「任一版本」以 GPL-3.0 随附（个别文件 MIT / zlib 类等，见 README.micmask） |
+| RootlessJamesDSP（ThePBone）：JNI 封装接口与预设导入格式思路（jni_jamesdsp.c、JdspPresetImport.kt，自写） | GPL-3.0（见上文） |
+| RNNoise v0.1.1（xiph/rnnoise）：声卡降噪与语音判定（app/src/main/cpp/rnnoise） | BSD-3-Clause（见 notices/RNNoise-BSD-3.txt） |
+| MicUp（papergray/MicUp）：重模块超时自动旁路的思路（OverrunGuard.kt，Kotlin 自写，未复制代码） | MIT（见 notices/MicUp-MIT.txt） |
+| Quve（nanbeimerco/Quve）：伴奏抓取「Quve 方式」的回环策略、混音规则规划与 sink 回退（AccCaptureQuve.kt、AccCapPlan.kt，改编） | GPL-3.0（见上文） |
+| ViPER4Shizuku（TheIceJi）：自建录音 sink 归属 shell 包的做法（AccCaptureQuve.kt，参考） | GPL-3.0（见上文） |
+| scrcpy（Genymobile）：伴奏抓取「scrcpy 方式」的播放音频源思路（AccCapture.kt，自写） | Apache-2.0（见 notices/Apache-2.0.txt） |
 | TorchGate（RVC WebUI，Asaf Zorea）/ noisereduce：输入/输出谱门限降噪思路（TorchGate.kt，Kotlin 重写） | MIT（见上文） |
+| GTCRN 流式模型 gtcrn.onnx（Xiaobin-Rong/gtcrn，AI 输入降噪默认算法）/ android-realtime-voice-isolation：流式接法思路（GtcrnStream.kt，Kotlin 自写） | MIT（见上文） |
 | 3D-Speaker CAM++ 说话人嵌入模型（sherpa-onnx 导出的 ONNX，声纹门限按需下载，不随 APK 分发） | Apache-2.0（见上文） |
 | webrtc-aec3-kmp：软件回声消除的 Kotlin/JNI 绑定（Maven 依赖，含 libwebrtc_aec3_jni.so） | MIT（POM 写 BSD-3-Clause，见上文） |
 | WebRTC AEC3（经 webrtc-aec3-kmp）及其包含的 Abseil / JsonCpp / Ooura FFT | BSD-3-Clause + 专利授权 / Apache-2.0 / MIT 或公有领域 / Ooura 许可（见上文） |

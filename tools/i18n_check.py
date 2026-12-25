@@ -6,7 +6,8 @@
 
 除 tr("…") 字面量外，还收集运行时才传给 tr() 的「数据型」中文键：
 声线/场景预设名（VoicePreset / cardPresets）、效果旋钮名（FxCtl）、TTS 语气名（RefFeatureStore.LABELS）、
-通知渠道名（CH_NAME）以及 DYNAMIC 里手工列出的键。
+通知渠道名（CH_NAME）、模块卡标题（ModCard）、kX 插件说明（note / SKIP_NOTE / DEFAULTS_NOTE）、皮肤导入错误（SkinError("…")）以及 DYNAMIC 里手工列出的键。
+kX 插件参数名（kx/KxPlugins.kt 里的中文字面量）按界面同一规则收集：数字与 $it / ${…} 插值依次换成 {0}{1}…（见 KxUi.template）。
 """
 import json, os, re, sys
 
@@ -21,7 +22,21 @@ DATA = [
     re.compile(r'\bFxCtl\(\s*' + LIT),
     re.compile(r'^\s*' + LIT + r'\s+to\s+fx\(', re.M),               # cardPresets
     re.compile(r'\bCH_NAME\s*=\s*' + LIT),
+    re.compile(r'\bModCard\(\s*' + LIT),                             # 模块卡标题（ModCard 内部 tr）
+    re.compile(r'\boverride val note\s*=\s*' + LIT),                 # kX 插件移植说明（kx/KxPlugins.kt，界面 tr(note)）
+    re.compile(r'\b(?:SKIP_NOTE|DEFAULTS_NOTE|VARIANT_NOTE)\s*=\s*' + LIT),
+    re.compile(r'\bSkinError\(\s*' + LIT),                           # 皮肤导入失败原因（界面 tr(key, *args)）
 ]
+KX_PLUGINS = os.path.join(SRC, 'com/taocrypt/micmask/kx/KxPlugins.kt')
+KX_INTERP = re.compile(r'\$\{[^}]*\}|\$[A-Za-z_]\w*|\d+')
+
+
+def kx_template(lit):
+    n = [0]
+    def rep(_m):
+        k = n[0]; n[0] += 1
+        return '{%d}' % k
+    return KX_INTERP.sub(rep, lit)
 LABELS = re.compile(r'val LABELS\s*=\s*mapOf\((.*?)\n\s*\)', re.S)
 DYNAMIC = ['自定义']  # fxPreset 的特殊值，显示时 tr(st.fxPreset)
 HAN = re.compile(r'[\u4e00-\u9fff]')
@@ -60,6 +75,14 @@ def collect():
             for m in LABELS.finditer(src):
                 for v in re.findall(r'to\s+' + LIT, m.group(1)):
                     keys.setdefault(unescape(v), rel)
+    if os.path.exists(KX_PLUGINS):
+        src = open(KX_PLUGINS, encoding='utf-8').read()
+        src = re.sub(r'//[^\n]*', '', src)  # 注释里的引号不算
+        src = '\n'.join(l for l in src.split('\n') if 'note' not in l)  # 插件说明按原文收集（见 DATA）
+        for m in re.finditer(LIT, src):
+            lit = m.group(1)
+            if HAN.search(lit):
+                keys.setdefault(kx_template(unescape(lit)), 'app/src/main/kotlin/com/taocrypt/micmask/kx/KxPlugins.kt (kX 参数名)')
     for k in DYNAMIC:
         keys.setdefault(k, '(dynamic)')
     return keys

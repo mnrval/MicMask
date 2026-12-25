@@ -66,7 +66,10 @@ enum : uint32_t { MM_STAGE_NONE = 0, MM_STAGE_BOUND = 1, MM_STAGE_INSTALLING = 2
 // hookMask 位
 enum : uint32_t { MM_HOOK_RECORD_META = 1, MM_HOOK_RECORD_READ = 2, MM_HOOK_AAUDIO_READ = 4, MM_HOOK_AAUDIO_CB = 8, MM_HOOK_OPENSL = 16,
                   // 第 6 轮：应用请求了 AAudio 独占（EXCLUSIVE）/ 低延迟（可能走 MMAP）；以及因 AAudio 挂钩不全而把它降级成共享 / 普通（兜底）
-                  MM_HOOK_AAUDIO_EXCL_SEEN = 32, MM_HOOK_AAUDIO_FORCED_SHARED = 64 };
+                  MM_HOOK_AAUDIO_EXCL_SEEN = 32, MM_HOOK_AAUDIO_FORCED_SHARED = 64,
+                  // 构建 6（字节系兼容）：Java AudioRecord.read 经 JNI 挂钩接管（不需要 inline hook）；
+                  // inline hook 借用的是目标应用自带的 ShadowHook；正在等应用自带的 ShadowHook 就绪（还没装 inline hook）
+                  MM_HOOK_JNI_READ = 128, MM_HOOK_SH_HOST = 256, MM_HOOK_SH_WAIT = 512 };
 
 struct alignas(64) MmSlot {
     std::atomic<int32_t> pid;             // 0 = 空闲

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+：启动页图标换成绘制动画 splash_anim（约 1 s，结束帧与静态图标一致）。
+         Android 11 及以下的兼容启动页不播放动画，仍用 values/themes.xml 里的静态 splash_icon。 -->
+    <style name="Theme.MicMask.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_anim</item>
+        <item name="windowSplashScreenAnimationDuration">1000</item>
+        <item name="postSplashScreenTheme">@style/Theme.MicMask</item>
+    </style>
+</resources>

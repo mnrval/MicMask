@@ -20,7 +20,7 @@ object LatencyProbe {
     @Volatile var lastAt: Long = 0L
 
     /** 运行状态由调用方给（档位设置、后端），其余从 MicInjector 的统计取 */
-    fun collect(ctx: Context, tierSetting: Int, backend: String): LatencySnapshot {
+    fun collect(ctx: Context, tierSetting: Int, backend: String, npuVocFailed: Boolean = false): LatencySnapshot {
         val app = ctx.applicationContext
         val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
         val am = app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
@@ -68,6 +68,7 @@ object LatencyProbe {
             recentDrops = inj.latStats.recentDrops(System.currentTimeMillis()), output = out,
             fg = inj.latStats.phase(true), bg = inj.latStats.phase(false),
             slowApp = if (inj.liveOn) inj.slowApp else null,
+            npuVocFailed = npuVocFailed && live,
         )
     }
 
@@ -112,8 +113,8 @@ object LatencyProbe {
     }.getOrDefault(LatOutput.UNKNOWN)
 
     /** 采集 + 判断 + 记日志，供界面调用（阻塞） */
-    fun run(ctx: Context, tierSetting: Int, backend: String): Pair<LatencySnapshot, LatencyReport> {
-        val s = collect(ctx, tierSetting, backend)
+    fun run(ctx: Context, tierSetting: Int, backend: String, npuVocFailed: Boolean = false): Pair<LatencySnapshot, LatencyReport> {
+        val s = collect(ctx, tierSetting, backend, npuVocFailed)
         val r = LatencyAdvisor.evaluate(s)
         val line = LatencyAdvisor.logLine(s, r)
         lastText = line; lastAt = System.currentTimeMillis()

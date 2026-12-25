@@ -52,6 +52,8 @@ data class UiState(
 
     val error: String? = null,
     val toast: String? = null,
+    /** test19：从文件导入失败（选了文件但无效）→ 弹窗（标题, 原因），与 kX 导入同一处理；null = 不显示 */
+    val importFail: Pair<String, String>? = null,
 
     // ---------------------------------------------------------------- 录音
     val recording: Boolean = false,
@@ -272,6 +274,51 @@ data class UiState(
     val liveFloat: Boolean = false,
     val fxCard: List<Float> = com.taocrypt.micmask.inject.FxChain.neutral().toList(),
     val fxCardPreset: String = "原声",
+    /** 声卡末端可选 JamesDSP 引擎设置 */
+    val jdsp: com.taocrypt.micmask.inject.JdspCfg = com.taocrypt.micmask.inject.JdspCfg(),
+    /** 注入进程报的超时自动旁路模块位（inject.OverrunGuard.BIT_*）；0 = 没有 */
+    val fxAutoOff: Int = 0,
+    /** 最近一次 JamesDSP 预设导入的逐项结果（声卡页显示，点「知道了」清掉） */
+    val jdspImport: List<JdspPresetImport.Item>? = null,
+    /** feat/kx-rack：声卡「kX 机架」总开关、已保存的几套、当前那套 id 与它的逐插件结果、导入后的一次性结果清单 */
+    val kxOn: Boolean = false,
+    val kxRacks: List<com.taocrypt.micmask.kx.KxStore.Entry> = emptyList(),
+    val kxCur: String = "",
+    val kxItems: List<com.taocrypt.micmask.kx.KxStore.Item> = emptyList(),
+    val kxJustImported: Boolean = false,
+    /** kX 机架总增益估计（dB，NaN = 未算）与「增益过高」；kxRev 每次参数变化 +1（悬浮调音台据此重画） */
+    val kxGainDb: Float = Float.NaN,
+    val kxGainHigh: Boolean = false,
+    val kxRev: Int = 0,
+    /** 当前那套是旧存档（没有导入副本：「恢复导入值」恢复到首次用本版载入时的值） */
+    val kxLegacyOrig: Boolean = false,
+    /** kX 悬浮调音台开关；.mkxs 皮肤列表、当前皮肤 id（空 = 内置默认）、低功耗（动态背景只显示首帧） */
+    val kxMixer: Boolean = false,
+    val skins: List<com.taocrypt.micmask.skin.SkinStore.Info> = emptyList(),
+    val skinCur: String = "",
+    val skinLowPower: Boolean = false,
+    /** test12：机架 / 皮肤列表里置顶的 id（列表本身已按置顶 + 手动顺序排好） */
+    val kxRackPins: Set<String> = emptySet(),
+    val skinPins: Set<String> = emptySet(),
+    /** test13 调音台（ConsoleMix.P_*）与伴奏：来源 0 关 / 1 抓取 / 2 导入；导入文件显示名、时长；解码进度（-1 = 没在解码）；循环、音量；抓取目标包名（空 = 全部媒体） */
+    val mix: List<Float> = com.taocrypt.micmask.inject.ConsoleMix.defaults().toList(),
+    val accSrc: Int = 0,
+    /** test19：「防止伴奏被打断」（Prefs acc_focus_guard，默认关）：伴奏抓取时让开麦的目标 App 不再抢音频焦点 */
+    val accFocusGuard: Boolean = false,
+    /** test19：实验「关闭对方录音的系统降噪 / 回声消除」（Prefs acc_preproc_off，默认关） */
+    val accPreprocOff: Boolean = false,
+    val accName: String = "",
+    val accLenMs: Int = 0,
+    val accDecoding: Float = -1f,
+    val accLoop: Boolean = false,
+    /** test14：导入伴奏播放列表、当前首 id、循环方式（AccLoop）；accName / accLenMs / accLoop 由当前首与方式推出 */
+    val accItems: List<AccItem> = emptyList(),
+    val accCur: String = "",
+    val accLoopMode: Int = AccLoop.ONE,
+    /** test14：调音台悬浮窗开着 */
+    val consoleFloat: Boolean = false,
+    val accVol: Float = 1f,
+    val accCapPkgs: List<String> = emptyList(),
     /** after-211：AI 实时变声的后期效果来源（AiPostFx.NONE/NORMAL/CARD）与悬浮窗开关回到的上次来源 */
     val aiPostFx: Int = 0,
     val aiPostFxLast: Int = 1,
@@ -290,6 +337,8 @@ data class UiState(
     val sfxPlaying: String? = null,
     val sfxGain: Float = 0.8f,
     val sfxLoop: Boolean = false,
+    /** 正在播放的这个是只外放（悬浮窗长按 / 外放模式），不是送进麦克风 */
+    val sfxViaSpeaker: Boolean = false,
     /** 送音时同时外放（本机扬声器 / 当前输出）：音效包、本地音频各一个开关，默认关 */
     val sfxMonFx: Boolean = false,
     val sfxMonLocal: Boolean = false,
@@ -357,6 +406,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val ctx: Context get() = getApplication()
 
+    /** 测速结果归属（#29）：换音色 / 开停变声后迟到的测速结果丢弃 */
+    private val bench = BenchOwnership()
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -401,14 +452,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.link.LinkHub.targetProvider = {
             liveTarget() to (if (_state.value.liveAec) android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION else android.media.MediaRecorder.AudioSource.MIC)
         }
-        // 开始实时变声时引擎会测速/读缓存，把结果记到当前音色上（自动降档的临时结果不记）
-        com.taocrypt.micmask.inject.MicInjector.onBench = { r ->
-            val v = _state.value.liveVoice
-            // 「声码器准备中」是热切换音色后的临时摘要（ORT 整图先出声），等 NEON/NPU 换上后的最终摘要再记
-            if (v.isNotEmpty() && !r.contains("自动") && !r.contains("准备中") && _state.value.voicePending.isEmpty()) {
-                ctx.getSharedPreferences("live", 0).edit().putString("bench_$v", r).apply()
-                _state.value = _state.value.copy(liveBench = r)
+        // 开始实时变声时引擎会测速/读缓存，把结果记到当前音色上（自动降档的临时结果不记）。
+        // 每次开始（含传音接收）取一个按会话盖章的回调：停止 / 重开后上一会话迟到的摘要不再写（#29）
+        com.taocrypt.micmask.inject.MicInjector.benchReporter = {
+            val stamp = bench.snapshot()
+            val report: (String) -> Unit = { r ->
+                bench.publishSession(stamp) {
+                    val v = _state.value.liveVoice
+                    // 「声码器准备中」是热切换音色后的临时摘要（ORT 整图先出声），等 NEON/NPU 换上后的最终摘要再记
+                    if (v.isNotEmpty() && !r.contains("自动") && !r.contains("准备中") && _state.value.voicePending.isEmpty()) {
+                        ctx.getSharedPreferences("live", 0).edit().putString("bench_$v", r).apply()
+                        _state.value = _state.value.copy(liveBench = r)
+                    }
+                }
             }
+            report
         }
         // round7 R1：注入进程报推理加载卡住 → 重启注入进程并重新开始 AI 变声（只自动重来一次，连续卡住就停下提示）
         com.taocrypt.micmask.inject.MicInjector.onEngineStuck = {
@@ -437,6 +495,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else _state.value.copy(liveMsg = tr("检测到第三方 Shizuku 兼容版：已改用自启方式启动注入进程，请再点一次开始"))
         }
         // 外放回音（两台外放、同时开麦 → 对方声音被收进麦克风再变声送回、越来越尖）：每次变声最多提示一次，可「不再提示」
+        // 注入进程把太慢的重模块自动旁路了（RNNoise / 15 段 EQ / JamesDSP / AI 输入降噪）：界面在对应模块旁提示
+        com.taocrypt.micmask.inject.MicInjector.onFxAutoOff = { bits -> _state.value = _state.value.copy(fxAutoOff = bits) }
         com.taocrypt.micmask.inject.MicInjector.onEchoRisk = {
             if (prefs.getBoolean("echo_hint_off", false)) L.i("UI 外放回音提示：已设「不再提示」，不弹")
             else {
@@ -509,11 +569,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.value = _state.value.copy(toast = null)
             } }
         }
-        _state.value = _state.value.copy(liveAec = ctx.getSharedPreferences("live", 0).getBoolean("aec", true), liveBench = "",
+        _state.value = _state.value.copy(liveAec = ctx.getSharedPreferences("live", 0).getBoolean("aec", true), liveBench = "", accFocusGuard = prefs.getBoolean("acc_focus_guard", false), accPreprocOff = prefs.getBoolean("acc_preproc_off", false),
             repos = loadRepos(ctx), repoUrl = loadRepos(ctx).firstOrNull { it.on }?.url ?: DEFAULT_REPO)
         refreshVoices()
         migrateRoutingOnce()
         runCatching { restoreLiveFloat() }
+        runCatching { restoreKxMixer() }
         // 旧的独立悬浮球（FloatingPlayService）已并入变声悬浮窗：升级后若还开着就关掉
         runCatching { if (FloatingPlayService.running) FloatingPlayService.toggle(ctx, false) }
 
@@ -677,6 +738,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 本次导入每个 .index 实际保留的条数，拼进导入完成提示 */
     private val idxNotes = mutableListOf<String>()
     private var mv2b = Mv2Batch()
+    private var srb = SrBatch()
     fun importModelFiles(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.importing) return
         val known0 = (ModelStore.required + ModelStore.optional + ModelStore.FCPE).toSet()
@@ -702,6 +764,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     compat = 0; compatErr = null; pthOk = 0; idxOk = 0; idxNotes.clear(); importAliases.clear(); importCfgs.clear()
                     val pthVids = ArrayList<String>(); val indexUris = ArrayList<Pair<Uri, String>>(); var pthTried = 0
                     mv2b = Mv2Batch()   // round5：MeanVC2 文件（实时套装 / 说话人编码器）也认
+                    srb = SrBatch()     // 高频补全模型（lavasr_v2.fp16/int8.onnx、novasr.onnx）也认，按内置表校验 size + sha256
                     val mv2Tick = { nm: String, nb: Long -> _state.value = _state.value.copy(importName = "$nm · ${nb shr 20} MB") }
                     fun save(name: String, input: java.io.InputStream) {
                         _state.value = _state.value.copy(importName = name)
@@ -742,6 +805,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                             }
                                         } else if (!e.isDirectory && en in known) save(en, z)
                                         else if (!e.isDirectory && mv2ImportEntry(e.name, z, mv2b, mv2Tick)) { n++; _state.value = _state.value.copy(importDone = n) }
+                                        else if (!e.isDirectory && srImportEntry(e.name, z, srb, mv2Tick)) { n++; _state.value = _state.value.copy(importDone = n) }
                                     }
                                 }
                             }
@@ -749,6 +813,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             ctx.contentResolver.openInputStream(u)!!.use { save(base, it) }
                         } else if (Mv2Import.identify(disp) != null) {
                             ctx.contentResolver.openInputStream(u)!!.use { mv2ImportEntry(disp, it, mv2b, mv2Tick) }
+                            n++; _state.value = _state.value.copy(importDone = n)
+                        } else if (Mv2Import.identifySr(disp) != null) {
+                            // 高频补全模型：要在兼容模式（任意 .onnx）之前认出来
+                            ctx.contentResolver.openInputStream(u)!!.use { srImportEntry(disp, it, srb, mv2Tick) }
                             n++; _state.value = _state.value.copy(importDone = n)
                         } else if (base.lowercase().endsWith(".onnx")) {
                             // 兼容模式：w-okada voice-changer 导出的 RVC ONNX，先落盘检查再改名成 <音色>_stream_compat.onnx
@@ -792,6 +860,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.value = _state.value.copy(importing = false, importName = "")
             val mv2Note = kotlinx.coroutines.withContext(Dispatchers.IO) { mv2BatchMsg(mv2b) }
+            val srNote = srBatchMsg(srb)
             for ((vid, nm) in importAliases) if (vid in ModelStore.voices(ctx) && ctx.getSharedPreferences("live", 0).getString("alias_$vid", null).isNullOrBlank()) {
                 ModelStore.setVoiceAlias(ctx, vid, nm); L.i("导入：音色 $vid 显示名 → $nm（来自导出包）")
             }
@@ -810,7 +879,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         else -> tr("没找到模型文件（要选模型 zip 或那几个 .onnx/.bin）")
                     } },
                     { L.e("模型导入失败", it); tr("模型导入失败：{0}", it.message) },
-                ).let { t -> if (mv2Note == null) t else if (result.getOrNull() == mv2b.ok.size + mv2b.errs.size + (if (mv2b.spkNoConsent) 1 else 0)) mv2Note else "$t；$mv2Note" }
+                ).let { t ->
+                    // MeanVC2 / 高频补全文件有自己的提示；本次只导入了这两类时只显示它们的提示
+                    val notes = listOfNotNull(mv2Note, srNote)
+                    val own = mv2b.ok.size + mv2b.errs.size + (if (mv2b.spkNoConsent) 1 else 0) + srb.ok.size + srb.errs.size
+                    if (notes.isEmpty()) t else if (result.getOrNull() == own) notes.joinToString("；") else "$t；${notes.joinToString("；")}"
+                }
             )
         }
     }
@@ -964,9 +1038,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toast(msg: String) { _state.value = _state.value.copy(toast = msg) }
+    /** test19：导入失败弹窗（各「从文件导入」入口统一用：机架、皮肤、预设、JamesDSP 预设、脚本、伴奏、音效） */
+    fun importFailed(title: String, reason: String) { _state.value = _state.value.copy(importFail = title to reason) }
+    fun dismissImportFail() { _state.value = _state.value.copy(importFail = null) }
 
     /** 无条件停止（悬浮窗/通知用）：不看状态，一律下发 DISARM */
     fun stopAll() {
+        bench.sessionChanged()
         statLiveEnd()
         stopSoundLocal(); stopPreview()
         // 用户停止：顺带清掉其他（孤儿）注入进程；没连上注入服务时（如 App 被清理后重开）结束所有注入进程
@@ -1075,7 +1153,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             override fun feed(pcm: ShortArray, endPos: Int) { if (!started) return; synchronized(inq) { inq.addLast(pcm.copyOf()); inqPos.addLast(endPos); inN += pcm.size; while (inN > LiveRvc.SR) { inN -= inq.removeFirst().size; inqPos.removeFirst() } } }
             override fun stop() { started = false; e.blockTrace = null; runCatching { e.stop() }; runCatching { e.release() } }
             override fun configure(denoise: Boolean, gateOn: Boolean, vp: com.taocrypt.micmask.link.MmVcVp?): String {
-                e.denoiseIn = denoise
+                e.denoiseIn = denoise; e.denoiseAlgo = aiDnAlgo(); e.denoiseDry = aiDnDry() / 100f
                 e.gateDb = if (gateOn) tu.aiGate.coerceIn(-80f, LiveRvc.GATE_MAX) else -80f
                 val vpOk = vp != null && vp.emb.size == SpeakerEmbedder.DIM && Voiceprint.modelReady(ctx)
                 e.voiceprint(vpOk, vp?.thr ?: SpeakerGate.DEFAULT_THR, if (vpOk) vp!!.emb else null)
@@ -1180,6 +1258,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             for (k in 0 until n) out[i + k] = (buf[k].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                             i += n; if (i % (hop * 50) == 0) _state.value = _state.value.copy(clipProgress = i.toFloat() / x.size)
                         }
+                        fx.release()
                         out
                     }
                     val dir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "clips").also { it.mkdirs() }
@@ -1292,8 +1371,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (inj.liveOn || _state.value.liveOn) {
+            bench.sessionChanged()
             statLiveEnd()
-            stopSoundLocal()
+            // 停止变声时音效 / 本地音频一起停：以前只清了界面状态，「送音时同时外放」那一份还在扬声器里接着放
+            stopSoundLocal(); runCatching { inj.stopSfx() }; SpeakerSfx.stopSfx()
             inj.stopLive(ctx)
             // 推理在 shell 进程，随 DISARM 停止
             LiveService.stop(ctx)
@@ -1332,6 +1413,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.taocrypt.micmask.inject.MicInjector.modeLabel = listOf(tr("AI 变声"), tr("普通变声"), tr("虚拟声卡")).getOrNull(_state.value.liveMode)
         if (_state.value.liveMode == 0 && (aiVocoder() == 3 || aiHubNpu()) && npuArch() != null && !npuInstalled()) L.w("UI 开始实时变声：已选 NPU，但 NPU 组件不在（可能被清理软件删除），本次用 CPU；请在 AI 页「高级」重新下载")
         L.i("UI 开始实时变声：模式=${com.taocrypt.micmask.inject.MicInjector.modeLabel} 录音=${if (_state.value.liveAec) "通话(回声消除)" else "原始麦克风"} 半音=${_state.value.liveSemis} 目标=${if (scopeAuto()) "自动识别" else _state.value.qqInjectTarget}")
+        bench.sessionChanged()
         _state.value = _state.value.copy(liveOn = true, liveMsg = tr("启动中…"))
         val cb: (String) -> Unit = { msg ->
             val ended = msg.startsWith("已停止") || msg.contains("失败") || msg.startsWith("缺") || msg.startsWith("没找到") || msg.contains("Shizuku") ||
@@ -1374,7 +1456,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(600); sendFx(); return@launch }; kotlinx.coroutines.delay(250) }
         }
         if (_state.value.liveMonitor) viewModelScope.launch {
-            repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(800); inj.setMonitor(true); return@launch }; kotlinx.coroutines.delay(250) }
+            repeat(60) { if (inj.liveOn) { kotlinx.coroutines.delay(800); if (_state.value.liveMonitor) inj.setMonitor(true) else L.i("UI 耳返：开播后已被关掉，不再补开"); return@launch }; kotlinx.coroutines.delay(250) }
         }
     }
 
@@ -1383,12 +1465,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 
     // ---------------- 自定义预设：存 prefs JSON；分享为文本分享码 ----------------
-    private fun loadUserPresets(mode: Int): List<UserPreset> = runCatching {
-        val a = org.json.JSONArray(prefs.getString("user_presets_$mode", "[]"))
-        (0 until a.length()).map { UserPreset.fromJson(a.getJSONObject(it)) }
-    }.getOrDefault(emptyList())
+    private fun loadUserPresets(mode: Int): List<UserPreset> = UserPreset.listFromJson(prefs.getString("user_presets_$mode", "[]"))
     private fun saveUserPresets(mode: Int, l: List<UserPreset>) {
-        prefs.edit().putString("user_presets_$mode", org.json.JSONArray(l.map { it.toJson() }).toString()).apply()
+        prefs.edit().putString("user_presets_$mode", UserPreset.listToJson(l)).apply()
         _state.value = _state.value.copy(userPresets = _state.value.userPresets + (mode to l))
     }
     /** 同名时自动追加版本号：名字 → 名字 (2) → 名字 (3)…，不覆盖已有预设 */
@@ -1402,7 +1481,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun saveCurrentPreset(mode: Int, name: String) {
         val st = _state.value
-        val p = UserPreset(uniquePresetName(mode, name.trim().ifEmpty { tr("我的预设") }), mode, if (mode == 1) st.pitchSemis else 0f, if (mode == 2) st.fxCard else st.fx)
+        val p = UserPreset(uniquePresetName(mode, name.trim().ifEmpty { tr("我的预设") }), mode, if (mode == 1) st.pitchSemis else 0f, if (mode == 2) st.fxCard else st.fx,
+            if (mode == 2) runCatching { captureCard() }.onFailure { L.e("保存预设：记录声卡附加状态失败", it) }.getOrNull() else null)
         saveUserPresets(mode, st.userPresets[mode].orEmpty() + p)
         if (mode == 2) _state.value = _state.value.copy(fxCardPreset = p.name) else _state.value = _state.value.copy(fxPreset = p.name)
         _state.value = _state.value.copy(toast = tr("已保存「{0}」", p.name))
@@ -1413,15 +1493,146 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val nm = uniquePresetName(mode, new.trim(), except = old)
         saveUserPresets(mode, _state.value.userPresets[mode].orEmpty().map { if (it.name == old) it.copy(name = nm) else it })
     }
-    fun applyUserPreset(p: UserPreset) {
+    fun applyUserPreset(p: UserPreset) { applyUserPreset(p, null) }
+    /** [ext]：.mvscp（旧 .mkx）里带来的外部文件（包内路径 → 内容）；null = 本机预设 / 文本码 */
+    private fun applyUserPreset(p: UserPreset, ext: Map<String, ByteArray>?) {
         if (p.mode == 1) setPitchSemis(p.semis)
+        if (p.mode == 2) {
+            // 先恢复模块卡备份，再写参数（fx 决定模块开关），然后 JamesDSP 与 kX（kX 在后台线程做，涉及读写机架文件）
+            val card = p.card ?: CardExtra.DEFAULT
+            prefs.edit().apply { prefs.all.keys.filter { it.startsWith("fxmod_") }.forEach { remove(it) }; card.modBak.forEach { (k, v) -> putString(k, v) } }.apply()
+            applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
+            // test13：旧预设没有调音台 → 保持不变；test20：回荡是调音台自己的设置，不随预设变
+            card.mix?.let { setMixAll(com.taocrypt.micmask.inject.ConsoleMix.keepEcho(it.toFloatArray(), _state.value.mix.toFloatArray()).toList()) }
+            Thread {
+                val missing = ArrayList<String>()
+                runCatching { applyCardJdsp(card, ext, missing) }.onFailure { L.e("套用预设：JamesDSP 失败", it) }
+                runCatching { applyCardKx(card, ext, missing) }.onFailure { L.e("套用预设：kX 失败", it); kxMixerOff() }
+                if (missing.isNotEmpty()) _state.value = _state.value.copy(toast = tr("缺少外部文件 {0}，已关闭该模块", missing.joinToString("、")))
+            }.start()
+            return
+        }
         applyFxPreset(p.mode, p.name, p.fx.toFloatArray())
     }
-    fun sharePreset(p: UserPreset) {
-        val code = p.toShareCode()
-        val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(android.content.Intent.EXTRA_TEXT, tr("【{0}预设·{1}】复制整段后在 App 里点「导入」\n{2}", if (p.mode == 2) tr("声卡场景") else tr("声线"), p.name, code))
-        ctx.startActivity(android.content.Intent.createChooser(i, tr("分享预设")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    private fun kxMixerOff() { kxStore.on = false; _state.value = _state.value.copy(kxOn = false); runCatching { syncKx() }; android.os.Handler(android.os.Looper.getMainLooper()).post { kxMixerFollow(false, false) } }
+
+    // ———— test12：预设 v2（docs/preset-spec.md）————
+    private val presetExtDir get() = java.io.File(ctx.filesDir, "presets/ext").apply { mkdirs() }
+    private val liveprogDir get() = java.io.File(ctx.filesDir, "jdsp/liveprog").apply { mkdirs() }
+
+    /** 记下当前声卡的附加状态：模块备份、JamesDSP（含 Liveprog 正文）、kX 开关与当前机架（机架 JSON 按 sha256 存一份到私有目录，机架被删了也能套回） */
+    private fun captureCard(): CardExtra {
+        val st = _state.value
+        val bak = prefs.all.filter { (k, v) -> k.startsWith("fxmod_") && v is String }.mapValues { it.value as String }
+        val jdsp = st.jdsp.toJson()
+        val files = ArrayList<ExtFile>()
+        if (st.jdsp.liveOn && st.jdsp.live.isNotBlank()) {
+            val b = st.jdsp.live.toByteArray()
+            files += ExtFile(CardExtra.KIND_LIVE, "liveprog/" + PresetMkx.safeName(st.jdsp.liveName.ifBlank { "liveprog.eel" }), st.jdsp.liveName.ifBlank { "liveprog.eel" }, PresetMkx.sha256(b), b.size.toLong())
+        }
+        var ref: KxRef? = null
+        val cur = kxStore.current
+        val rj = if (cur.isEmpty()) null else synchronized(kxLock) { kxEditRack(cur)?.toJson() }
+        if (rj != null) {
+            val b = rj.toByteArray(); val sha = PresetMkx.sha256(b)
+            java.io.File(presetExtDir, "$sha.kxrack").takeIf { !it.isFile }?.writeBytes(b)
+            val name = st.kxRacks.firstOrNull { it.id == cur }?.name ?: "kX"
+            val path = "kx/" + PresetMkx.safeName(name) + com.taocrypt.micmask.kx.KxStore.RACK_EXT
+            ref = KxRef(name, KxRef.rackSig(rj), path, KxRef.stateOf(rj), com.taocrypt.micmask.kx.KxPins.format(com.taocrypt.micmask.kx.KxPins.get(prefs, cur)))
+            files += ExtFile(CardExtra.KIND_KX, path, name + com.taocrypt.micmask.kx.KxStore.RACK_EXT, sha, b.size.toLong())
+        }
+        return CardExtra(bak, jdsp, kxStore.on && cur.isNotEmpty(), ref, files, st.mix)
+    }
+
+    /** JamesDSP：v1 预设（没有 jdsp）= 关闭 JamesDSP、其余参数不动；Liveprog 正文缺失时按 sha256 找本机副本，找不到关掉 Liveprog */
+    private fun applyCardJdsp(card: CardExtra, ext: Map<String, ByteArray>?, missing: MutableList<String>) {
+        var j = card.jdsp ?: run { setJdsp(_state.value.jdsp.copy(on = false)); return }
+        val lf = card.files.firstOrNull { it.kind == CardExtra.KIND_LIVE }
+        if (CardExtra.liveOn(j) && CardExtra.liveText(j).isBlank()) {
+            val text = lf?.let { f -> resolveLive(f, ext) }
+            j = if (text != null) CardExtra.patchLive(j, true, text, null) else { missing += (lf?.name ?: CardExtra.liveName(j).ifBlank { "Liveprog" }); CardExtra.patchLive(j, false, null, null) }
+        } else if (lf != null && ext?.get(lf.path) != null) saveLiveCopy(lf.name, ext.getValue(lf.path))
+        setJdsp(com.taocrypt.micmask.inject.JdspCfg.fromJson(j))
+    }
+    /** 找 Liveprog 正文：包里带的（解到私有目录 jdsp/liveprog/，同名追加 (2)）→ 当前 JamesDSP 里同 sha256 的 → 私有目录里同 sha256 的 */
+    private fun resolveLive(f: ExtFile, ext: Map<String, ByteArray>?): String? {
+        ext?.get(f.path)?.let { b -> saveLiveCopy(f.name, b); return String(b, Charsets.UTF_8) }
+        val curLive = _state.value.jdsp.live
+        if (curLive.isNotBlank() && PresetMkx.sha256(curLive.toByteArray()) == f.sha256) return curLive
+        liveprogDir.listFiles()?.firstOrNull { it.isFile && it.length() == f.size && PresetMkx.sha256(it.readBytes()) == f.sha256 }?.let { return it.readText() }
+        return null
+    }
+    private fun saveLiveCopy(name: String, b: ByteArray) {
+        val d = liveprogDir; val sha = PresetMkx.sha256(b)
+        if (d.listFiles()?.any { it.isFile && it.length() == b.size.toLong() && PresetMkx.sha256(it.readBytes()) == sha } == true) return
+        val base = PresetMkx.safeName(name.ifBlank { "liveprog.eel" })
+        val stem = base.substringBeforeLast('.'); val ext = base.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+        var n = base; var k = 2; while (java.io.File(d, n).exists()) n = "$stem ($k)$ext".also { k++ }
+        java.io.File(d, n).writeBytes(b)
+    }
+
+    /**
+     * kX：v1 预设 / 没有机架引用 = 关闭 kX。有引用时：本机有同结构（[KxRef.sig]）的机架就选它；否则用包里带的或本机按 sha256 存的副本导入成新的一套
+     * （同名追加 (2)）；都没有 = 缺少外部文件，关闭 kX。选好后把插件参数、旁路与固定到首页写回，再按预设开 / 关 kX（悬浮调音台跟随）。
+     */
+    private fun applyCardKx(card: CardExtra, ext: Map<String, ByteArray>?, missing: MutableList<String>) {
+        val ref = card.kx
+        if (ref == null) { if (kxStore.on) kxMixerOff(); return }
+        val f = card.files.firstOrNull { it.kind == CardExtra.KIND_KX && it.path == ref.file } ?: card.files.firstOrNull { it.kind == CardExtra.KIND_KX }
+        var id = kxStore.list().firstOrNull { e -> runCatching { kxStore.rackJson(e.id)?.let { KxRef.rackSig(it) } == ref.sig }.getOrDefault(false) }?.id
+        if (id == null) {
+            val bytes = f?.let { ff -> ext?.get(ff.path) ?: java.io.File(presetExtDir, ff.sha256 + ".kxrack").takeIf { it.isFile }?.readBytes()?.takeIf { PresetMkx.sha256(it) == ff.sha256 } }
+            if (bytes != null) {
+                id = kxStore.importJson(bytes, ref.name)
+                if (ext != null) java.io.File(presetExtDir, PresetMkx.sha256(bytes) + ".kxrack").takeIf { !it.isFile }?.writeBytes(bytes)
+            }
+        }
+        if (id == null) { missing += (f?.name ?: (ref.name + com.taocrypt.micmask.kx.KxStore.RACK_EXT)); kxMixerOff(); kxRefresh(); return }
+        synchronized(kxLock) {
+            kxStore.current = id
+            val r = kxEditRack(id)
+            if (r != null) {
+                for (s0 in ref.state) { val sl = r.slot(s0.pgm) ?: continue
+                    s0.params.copyInto(sl.params, 0, 0, minOf(s0.params.size, sl.params.size))
+                    if (sl.status != com.taocrypt.micmask.kx.KxRack.SKIP) sl.mode = s0.mode }
+                kxStore.save(id, r)
+                kxLive = null; kxLoadedId = ""
+            }
+            com.taocrypt.micmask.kx.KxPins.put(prefs, id, com.taocrypt.micmask.kx.KxPins.parse(ref.pins))
+        }
+        kxStore.on = card.kxOn
+        kxRefresh()
+        _state.value = _state.value.copy(kxRev = _state.value.kxRev + 1)
+        runCatching { syncKx() }
+        android.os.Handler(android.os.Looper.getMainLooper()).post { kxMixerFollow(card.kxOn, ask = card.kxOn) }
+    }
+
+    /** 分享预设：[pack] = false 文本码（系统分享文字）；true 打包 .mvscp（preset.json + files/，FileProvider 分享） */
+    fun sharePreset(p: UserPreset, pack: Boolean = false) {
+        if (!pack || p.card?.hasExternal != true) {
+            val code = p.toShareCode()
+            val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(android.content.Intent.EXTRA_TEXT, tr("【{0}预设·{1}】复制整段后在 App 里点「导入」\n{2}", if (p.mode == 2) tr("声卡场景") else tr("声线"), p.name, code))
+            ctx.startActivity(android.content.Intent.createChooser(i, tr("分享预设")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        Thread {
+            runCatching {
+                val card = p.card
+                val files = LinkedHashMap<String, ByteArray>()
+                for (f in card.files) when (f.kind) {
+                    CardExtra.KIND_LIVE -> CardExtra.liveText(card.jdsp).takeIf { it.isNotEmpty() }?.toByteArray()?.let { files[f.path] = it }
+                    CardExtra.KIND_KX -> java.io.File(presetExtDir, f.sha256 + ".kxrack").takeIf { it.isFile }?.readBytes()?.let { files[f.path] = it }
+                }
+                val lost = card.files.filter { it.path !in files }
+                if (lost.isNotEmpty()) L.w("打包预设：本机找不到 ${lost.joinToString { it.name }}，按文本引用写入")
+                // 打包时 jdsp 里的 Liveprog 正文改由 files/ 携带
+                val bytes = PresetMkx.pack(p.copy(card = card.copy(jdsp = card.jdsp?.let { j -> if (files.keys.any { it.startsWith("liveprog/") }) CardExtra.stripLive(j) else j })), files)
+                val d = java.io.File(ctx.cacheDir, "presetshare").apply { deleteRecursively(); mkdirs() }
+                val out = java.io.File(d, PresetMkx.safeName(p.name) + PresetMkx.EXT).apply { writeBytes(bytes) }
+                shareFiles(listOf(out), PresetMkx.MIME)
+            }.onFailure { L.e("打包预设失败", it); _state.value = _state.value.copy(error = tr("分享失败：{0}", it.message)) }
+        }.start()
     }
     /** 分享模型仓库：系统分享面板，文字格式见 RepoShare */
     fun shareRepo(r: RepoEntry) {
@@ -1444,8 +1655,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun importPresetFromClipboard(): Int {
         val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
         val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+        return importPresetText(text, tr("剪贴板里没有预设分享码"))
+    }
+    /** 「从文件导入」：zip 开头的按 .mvscp / 旧 .mkx 预设包导入（看内容不看后缀），其余按含分享码的文本文件读 */
+    fun importPresetFromUri(u: android.net.Uri) {
+        Thread {
+            val bytes = runCatching { ctx.contentResolver.openInputStream(u)!!.use { ins ->
+                val bo = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+                while (true) { val n = ins.read(buf); if (n < 0) break; bo.write(buf, 0, n); require(bo.size() <= PresetMkx.MAX_PACKAGE) { "too large" } }
+                bo.toByteArray() } }.getOrNull()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                when {
+                    bytes == null -> importFailed(tr("导入预设失败"), tr("读取文件失败"))
+                    PresetMkx.isZip(bytes) -> importPresetMkx(bytes)
+                    else -> importPresetText(String(bytes, Charsets.UTF_8), tr("文件里没有预设分享码"), asDialog = true)
+                }
+            }
+        }.start()
+    }
+    /** .mvscp / .mkx：整包校验（大小 / zip slip / sha256，见 PresetMkx.unpack）后按预设导入，外部文件在套用时解到私有目录重新绑定 */
+    private fun importPresetMkx(bytes: ByteArray) {
+        val u = runCatching { PresetMkx.unpack(bytes) }.getOrElse { e ->
+            L.w("导入预设包失败：${e.message}")
+            importFailed(tr("导入预设失败"), tr("导入预设包失败：{0}", (e as? PresetMkx.MkxError)?.let { tr(it.key, *it.args) } ?: tr("预设包格式不对")))
+            return
+        }
+        val p = u.preset.copy(name = uniquePresetName(u.preset.mode, u.preset.name))
+        // 本机保存的预设也要能再次套回：带来的机架副本按 sha256 存进私有目录；Liveprog 正文内联回 jdsp
+        var card = p.card
+        if (card != null) {
+            u.files.forEach { (path, b) -> card!!.files.firstOrNull { it.path == path && it.kind == CardExtra.KIND_KX }?.let { java.io.File(presetExtDir, it.sha256 + ".kxrack").takeIf { f -> !f.isFile }?.writeBytes(b) } }
+            card.files.firstOrNull { it.kind == CardExtra.KIND_LIVE }?.let { lf -> u.files[lf.path]?.let { b -> card = card!!.copy(jdsp = card!!.jdsp?.let { j -> CardExtra.patchLive(j, CardExtra.liveOn(j), String(b, Charsets.UTF_8), null) }) } }
+        }
+        val p2 = p.copy(card = card)
+        saveUserPresets(p2.mode, _state.value.userPresets[p2.mode].orEmpty() + p2)
+        applyUserPreset(p2, u.files)
+        _state.value = _state.value.copy(toast = tr("已导入「{0}」到{1}", p2.name, if (p2.mode == 2) tr("声卡") else tr("普通变声")))
+    }
+    private fun importPresetText(text: String, none: String, asDialog: Boolean = false): Int {
         val p0 = UserPreset.fromShareCode(text)
-        if (p0 == null) { _state.value = _state.value.copy(toast = tr("剪贴板里没有预设分享码")); return -1 }
+        if (p0 == null) { if (asDialog) importFailed(tr("导入预设失败"), none) else _state.value = _state.value.copy(toast = none); return -1 }
         val p = p0.copy(name = uniquePresetName(p0.mode, p0.name))
         saveUserPresets(p.mode, _state.value.userPresets[p.mode].orEmpty() + p)
         applyUserPreset(p)
@@ -1454,10 +1703,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
 
+    /**
+     * test17：内置效果预设「炸房」改名为「炸麦」（参数不变）。旧设置里选着「炸房」（且用户自己没有同名自定义预设）时只把预设名改成「炸麦」，
+     * 保存的参数原样不动，照常生效、界面照常高亮。
+     */
+    private fun migrateRenamedPresets() {
+        val renamed = mapOf("炸房" to "炸麦")
+        for ((mode, nameKey) in listOf(2 to "fx_card_preset", 1 to "fx_preset")) {
+            val n = prefs.getString(nameKey, null) ?: continue
+            val to = renamed[n] ?: continue
+            if (loadUserPresets(mode).any { it.name == n }) continue
+            prefs.edit().putString(nameKey, to).apply()
+            L.i("效果预设「$n」已改名为「$to」（$nameKey）")
+        }
+    }
     private fun loadFx(key: String): List<Float> {
         val raw = prefs.getString(key, null) ?: return com.taocrypt.micmask.inject.FxChain.neutral().toList()
         val a = raw.split(',').mapNotNull { it.toFloatOrNull() }
-        return if (a.size == com.taocrypt.micmask.inject.FxChain.N) a else com.taocrypt.micmask.inject.FxChain.neutral().toList()
+        // feat/soundcard-dsp：参数从 17 项扩到 FxChain.N 项，旧设置补齐新项的默认值（不再整个丢掉）
+        return if (a.size >= 17) com.taocrypt.micmask.inject.FxChain.pad(a.toFloatArray()).toList() else com.taocrypt.micmask.inject.FxChain.neutral().toList()
     }
     /** 当前模式该用的效果参数：AI 按「后期效果」（默认无 = 中性），音调用音色参数，声卡用机架参数 */
     fun activeFx(st: UiState = _state.value): FloatArray = when (st.liveMode) {
@@ -1466,8 +1730,675 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         else -> AiPostFx.compose(st.aiPostFx, st.aiGain, st.fx.toFloatArray(), st.fxCard.toFloatArray())
     }
     /** 送效果参数给注入进程；AI 模式顺带带上后期来源（注入进程据此写日志） */
-    private fun sendFx(st: UiState = _state.value) =
-        com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st), if (st.liveMode == 0) st.aiPostFx else -1)
+    private fun sendFx(st: UiState = _state.value) {
+        com.taocrypt.micmask.inject.MicInjector.setFx(activeFx(st), if (st.liveMode == 0) st.aiPostFx else -1,
+            if (st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD)) st.jdsp else null)
+        syncKx(st)
+        syncMix(st)
+    }
+
+    // ------------------------------------------------------------------ test13：调音台 / 伴奏
+    private val accDir get() = java.io.File(ctx.filesDir, "acc").apply { mkdirs() }
+    /** test14：当前首的解码文件（列表空 / 文件丢了 = 不存在的路径） */
+    private val accFile get() = accFileOf(_state.value.accCur)
+    private fun accFileOf(id: String) = java.io.File(accDir, if (id.isEmpty()) "none.pcm" else "$id.pcm")
+    private fun initMix() {
+        val raw = prefs.getString("mix_cfg", null)?.split(',')?.mapNotNull { it.toFloatOrNull() }?.toFloatArray()
+        // test14：旧版只有一首 current.pcm → 迁移成列表第一首
+        val legacy = java.io.File(accDir, "current.pcm")
+        if (legacy.isFile && prefs.getString("acc_list", null) == null) {
+            val id = AccList.newId(System.currentTimeMillis(), 0)
+            if (legacy.renameTo(java.io.File(accDir, "$id.pcm"))) prefs.edit().putString("acc_list", AccList.encode(listOf(AccItem(id, prefs.getString("acc_name", "").orEmpty().ifEmpty { "1" }, prefs.getInt("acc_len_ms", 0)))))
+                .putString("acc_cur", id).putInt("acc_loop_mode", if (prefs.getBoolean("acc_loop", false)) AccLoop.REPEAT_ONE else AccLoop.ONE).apply()
+        }
+        val items = AccList.decode(prefs.getString("acc_list", null)).filter { accFileOf(it.id).isFile }
+        val cur = prefs.getString("acc_cur", "").orEmpty().takeIf { c -> items.any { it.id == c } } ?: items.firstOrNull()?.id.orEmpty()
+        val mode = AccLoop.clamp(prefs.getInt("acc_loop_mode", AccLoop.ONE))
+        _state.value = _state.value.copy(mix = migrateEcho(raw).toList(), accSrc = prefs.getInt("acc_src", 0).coerceIn(0, 2),
+            accVol = prefs.getFloat("acc_vol", 1f),
+            accCapPkgs = prefs.getString("acc_cap_pkgs", "").orEmpty().split(',').filter { it.isNotBlank() })
+        setAccList(items, cur, mode, persist = false)
+        _state.value = _state.value.copy(consoleFloat = ConsoleFloatService.running || (prefs.getBoolean("cm_float", false) && canFloat()))
+        if (prefs.getBoolean("cm_float", false) && canFloat() && !ConsoleFloatService.running && !CrashGuard.safeMode) ConsoleFloatService.toggle(ctx, true)
+    }
+    /**
+     * test20：回荡从 FxChain 回声改成独立单元，旧设置迁移一次：test19 回荡开着（某页的回声 = test19 按程度写的值）→ 新单元开、程度不变，
+     * 那一页的 FxChain 回声还原（test19 没留开启前的记录 → 湿声 / 反馈置 0）；程度从 cm_echo_amt 搬进调音台参数。用户自己调的回声不动。
+     */
+    private fun migrateEcho(raw: FloatArray?): FloatArray {
+        val CM = com.taocrypt.micmask.inject.ConsoleMix
+        val m = CM.pad(raw)
+        // test20：音效送耳返默认 -60（关）→ 0 dB；旧设置还是 -60（没改过）就迁移成 0，用户改成别的值的保留（只做一次）
+        if (!prefs.getBoolean("mix_sfxmon20", false)) {
+            val i = CM.idx(CM.CH_SFX, CM.O_MON)
+            if (raw != null && raw.size > i && m[i] <= CM.OFF_DB) { m[i] = 0f; L.i("调音台迁移（test20）：音效送耳返 -60 dB（旧默认）→ 0 dB") }
+            prefs.edit().putString("mix_cfg", m.joinToString(",")).putBoolean("mix_sfxmon20", true).apply()
+        }
+        if (prefs.getBoolean(ConsoleEcho.MIG_KEY, false)) return m
+        val st = _state.value
+        val g = ConsoleEcho.migrate(prefs.getFloat(ConsoleEcho.AMT_KEY, ConsoleEcho.DEFAULT), st.fx, st.fxCard)
+        m[CM.P_ECHO_AMT] = g.amt; m[CM.P_ECHO_ON] = if (g.echoOn) 1f else 0f
+        val e = prefs.edit().putString("mix_cfg", m.joinToString(",")).putBoolean(ConsoleEcho.MIG_KEY, true)
+        g.fx?.let { e.putString("fx", it.joinToString(",")); _state.value = _state.value.copy(fx = it) }
+        g.fxCard?.let { e.putString("fx_card", it.joinToString(",")); _state.value = _state.value.copy(fxCard = it) }
+        e.apply()
+        L.i("回荡迁移（test20）：${if (g.echoOn) "原回荡开着 → 新回荡单元开，程度 ${ConsoleEcho.pct(g.amt)}%" else "原回荡未开"}" +
+            (if (g.fx != null) "；还原普通页回声" else "") + (if (g.fxCard != null) "；还原声卡页回声" else ""))
+        if (g.fx != null) pushIfActive(1)
+        if (g.fxCard != null) pushIfActive(2)
+        return m
+    }
+    /** 更新列表状态（并推出 accName / accLenMs / accLoop）；[persist] 写 Prefs */
+    private fun setAccList(items: List<AccItem>, cur: String, mode: Int, persist: Boolean = true) {
+        val c = items.firstOrNull { it.id == cur }
+        _state.value = _state.value.copy(accItems = items, accCur = c?.id.orEmpty(), accLoopMode = mode,
+            accName = c?.name.orEmpty(), accLenMs = c?.lenMs ?: 0, accLoop = mode == AccLoop.REPEAT_ONE)
+        if (persist) prefs.edit().putString("acc_list", AccList.encode(items)).putString("acc_cur", c?.id.orEmpty()).putInt("acc_loop_mode", mode).apply()
+    }
+    private val mixExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "mix-ui").apply { isDaemon = true } }
+    /** 抓取目标 uid（主空间） */
+    private fun accCapUids(pkgs: List<String>): IntArray = pkgs.mapNotNull { runCatching { ctx.packageManager.getApplicationInfo(it, 0).uid }.getOrNull() }.toIntArray()
+    /** 注入会话开始（sendFx）时整套下发一次：参数、导入的伴奏、来源；之后各项单独下发 */
+    private fun syncMix(st: UiState = _state.value) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        if (!inj.liveOn || inj.mixSig != 0) return
+        inj.mixSig = 1
+        mixExec.execute {
+            runCatching {
+                // test16：开始变声 → 先停掉 App 内的本地预览（两边不同时出声），在播就让注入进程从同一位置接着播
+                val handPos = AccPreview.handoff(accFile.path)
+                if (!inj.mixSet(st.mix.toFloatArray())) { L.w("调音台：注入进程不支持（旧版本），跳过"); return@runCatching }
+                if (accFile.isFile) { inj.accLoad(accFile); inj.accCtl(4, if (st.accLoopMode == AccLoop.REPEAT_ONE) 1f else 0f); inj.accCtl(5, st.accVol)
+                    if (handPos != null && st.accSrc == 2) { inj.accCtl(3, handPos.toFloat()); inj.accCtl(1); accWasPlaying = true; L.i("伴奏预览 → 注入进程接着播（${handPos}ms）") } }
+                if (st.accSrc != 0) inj.accSource(st.accSrc, accCapUids(st.accCapPkgs), accCapMode())?.let { e -> L.w("伴奏来源下发失败：$e"); _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
+                // test19：开关状态每次开始变声都下发（注入进程据此 + 伴奏来源 = 抓取才生效）
+                inj.focusGuard(_state.value.accFocusGuard)
+                inj.preprocOff(_state.value.accPreprocOff)
+            }.onFailure { L.w("调音台下发失败：${it.message}") }
+        }
+    }
+    fun setMix(i: Int, v: Float) {
+        val m = _state.value.mix.toMutableList(); if (i !in m.indices || m[i] == v) return
+        m[i] = v; setMixAll(m)
+    }
+    /** test20：当前 SpeakerSfx 在做「变声中、耳返关时的送麦时外放」（增益跟调音台音效耳返增益走） */
+    @Volatile private var sfxLocalMon = false
+    fun setMixAll(m: List<Float>) {
+        val a = com.taocrypt.micmask.inject.ConsoleMix.pad(m.toFloatArray())
+        _state.value = _state.value.copy(mix = a.toList())
+        if (sfxLocalMon && _state.value.sfxPlaying != null) SpeakerSfx.setSfxGain(SfxMonitorRule.localGain(_state.value.sfxGain, true, com.taocrypt.micmask.inject.ConsoleMix.SfxMon.gain(a)))
+        prefs.edit().putString("mix_cfg", a.joinToString(",")).apply()
+        mixExec.execute { runCatching { com.taocrypt.micmask.inject.MicInjector.mixSet(a) } }
+    }
+    /** 调音台「恢复默认」：回荡（开关 / 程度 / 位置 / 耳返也加）保持不变（test20，judgment） */
+    fun resetMix() = setMixAll(com.taocrypt.micmask.inject.ConsoleMix.keepEcho(com.taocrypt.micmask.inject.ConsoleMix.defaults(), _state.value.mix.toFloatArray()).toList())
+    fun mixMeter(): com.taocrypt.micmask.inject.MixMeter? = com.taocrypt.micmask.inject.MicInjector.mixMeter()
+    fun setAccSrc(src: Int) {
+        _state.value = _state.value.copy(accSrc = src); prefs.edit().putInt("acc_src", src).apply()
+        L.i("UI 伴奏来源 → $src")
+        if (src != 2) { AccPreview.unload(); accWasPlaying = false }
+        pushAccSrc()
+    }
+    private fun pushAccSrc() {
+        val st = _state.value
+        mixExec.execute {
+            val inj = com.taocrypt.micmask.inject.MicInjector
+            if (!inj.liveOn) return@execute
+            inj.accSource(st.accSrc, accCapUids(st.accCapPkgs), accCapMode())?.let { e -> _state.value = _state.value.copy(toast = tr("伴奏抓取失败：{0}", e)) }
+        }
+    }
+    /** test19：「防止伴奏被打断」开 / 关（设置 → 变声设置 与 调音台伴奏区同步）；变声中立即下发 */
+    fun setAccFocusGuard(on: Boolean) {
+        if (on == _state.value.accFocusGuard) return
+        _state.value = _state.value.copy(accFocusGuard = on); prefs.edit().putBoolean("acc_focus_guard", on).apply()
+        L.i("UI 防止伴奏被打断 → ${if (on) "开" else "关"}")
+        mixExec.execute { val inj = com.taocrypt.micmask.inject.MicInjector; if (inj.liveOn) inj.focusGuard(on) }
+    }
+    fun setAccPreprocOff(on: Boolean) {
+        if (on == _state.value.accPreprocOff) return
+        _state.value = _state.value.copy(accPreprocOff = on); prefs.edit().putBoolean("acc_preproc_off", on).apply()
+        L.i("UI 关闭对方录音的系统降噪 / 回声消除（实验）→ ${if (on) "开" else "关"}")
+        mixExec.execute { val inj = com.taocrypt.micmask.inject.MicInjector; if (inj.liveOn) inj.preprocOff(on) }
+    }
+    /** test14：伴奏抓取方式（AccCapMode：0 自动 / 1 scrcpy 方式 / 2 Quve 方式） */
+    fun accCapMode(): Int = com.taocrypt.micmask.inject.AccCapMode.clamp(prefs.getInt("acc_cap_mode", 0))
+    fun setAccCapMode(m: Int) {
+        val v = com.taocrypt.micmask.inject.AccCapMode.clamp(m)
+        if (v == accCapMode()) return
+        prefs.edit().putInt("acc_cap_mode", v).apply()
+        L.i("UI 伴奏抓取方式 → ${when (v) { 1 -> "scrcpy"; 2 -> "quve"; else -> "auto" }}")
+        if (_state.value.accSrc == 1) pushAccSrc()
+    }
+    fun setAccCapPkgs(pkgs: List<String>) {
+        _state.value = _state.value.copy(accCapPkgs = pkgs); prefs.edit().putString("acc_cap_pkgs", pkgs.joinToString(",")).apply()
+        if (_state.value.accSrc == 1) pushAccSrc()
+    }
+    /** test14：导入伴奏（可多选）：逐首解码成 48k 单声道 s16le 加到列表末尾；列表原来是空的就选中第一首并（注入中）载入 */
+    fun importAcc(u: android.net.Uri) = importAccs(listOf(u))
+    fun importAccs(uris: List<android.net.Uri>) {
+        if (uris.isEmpty() || _state.value.accDecoding >= 0f) return
+        _state.value = _state.value.copy(accDecoding = 0f)
+        Thread {
+            val added = ArrayList<AccItem>(); val failed = ArrayList<String>()
+            uris.forEachIndexed { k, u ->
+                val name = runCatching { AudioIo.displayName(ctx, u) }.getOrNull() ?: u.lastPathSegment.orEmpty()
+                runCatching {
+                    var last = 0L
+                    val id = AccList.newId(System.currentTimeMillis(), k)
+                    val tmp = java.io.File(accDir, "decoding.pcm")
+                    val r = AccDecode.decode(ctx, u, tmp) { f -> val now = android.os.SystemClock.uptimeMillis(); if (now - last > 200) { last = now; _state.value = _state.value.copy(accDecoding = (k + f) / uris.size) } }
+                    val dst = accFileOf(id); dst.delete()
+                    if (!tmp.renameTo(dst)) throw IllegalStateException("rename")
+                    val ms = (r.samples * 1000 / AccDecode.SR).toInt()
+                    val it = AccItem(id, name, ms)
+                    added += it
+                    val st = _state.value
+                    setAccList(st.accItems + it, st.accCur.ifEmpty { id }, st.accLoopMode)
+                    L.i("伴奏导入：$name ${ms}ms（${k + 1}/${uris.size}）")
+                }.onFailure { e -> failed += name; L.w("伴奏导入失败（$name）：${e.message}") }
+            }
+            val st = _state.value
+            val allFail = failed.isNotEmpty() && added.isEmpty()
+            _state.value = st.copy(accDecoding = -1f, toast = when {
+                allFail -> null
+                failed.isNotEmpty() -> tr("已导入 {0} 首，{1} 首失败", added.size, failed.size)
+                added.size == 1 -> tr("已导入伴奏「{0}」", added[0].name)
+                else -> tr("已导入 {0} 首伴奏", added.size)
+            })
+            // test19：全部失败 = 选的文件无效 → 弹窗（同其他「从文件导入」）
+            if (allFail) importFailed(tr("导入伴奏失败"), tr("伴奏导入失败：{0}", failed.joinToString("、")))
+            // 原来没有当前首（列表空）→ 刚选中的第一首载入注入进程
+            if (added.isNotEmpty() && added.any { it.id == st.accCur } && st.accItems.size == added.size) accLoadCur(play = false)
+        }.start()
+    }
+    /** 把当前首交给注入进程（[play] = 载入后开始播放） */
+    private fun accLoadCur(play: Boolean) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        val f = accFile; val st = _state.value
+        if (!inj.liveOn) {
+            // test16：没在变声 → App 内本地预览（已在预览或要求播放时才载入；只 mmap，同步做）
+            if (!f.isFile) { AccPreview.unload(); return }
+            if (play || AccPreview.loaded) {
+                if (AccPreview.load(f)) { AccPreview.vol = st.accVol; AccPreview.looping = st.accLoopMode == AccLoop.REPEAT_ONE; if (play) AccPreview.play() }
+            }
+            return
+        }
+        mixExec.execute {
+            if (f.isFile) { inj.accLoad(f); inj.accCtl(4, if (st.accLoopMode == AccLoop.REPEAT_ONE) 1f else 0f); inj.accCtl(5, st.accVol); if (play) inj.accCtl(1) }
+            else inj.accLoad(null)
+        }
+    }
+    /** 切到列表里的某一首；[play] null = 保持原来的播放 / 暂停状态 */
+    fun selectAcc(id: String, play: Boolean? = null) {
+        val st = _state.value
+        if (st.accItems.none { it.id == id }) return
+        val wasPlaying = accWasPlaying
+        setAccList(st.accItems, id, st.accLoopMode)
+        L.i("伴奏切换 → ${st.accItems.first { it.id == id }.name}")
+        accLoadCur(play ?: wasPlaying)
+    }
+    /** 上一首 / 下一首（绕回） */
+    fun stepAcc(dir: Int) { val st = _state.value; AccList.step(st.accItems, st.accCur, dir)?.let { selectAcc(it) } }
+    fun removeAcc(id: String) {
+        val st = _state.value
+        val next = AccList.afterRemove(st.accItems, st.accCur, id)
+        val items = st.accItems.filter { it.id != id }
+        accFileOf(id).delete()
+        val curChanged = next != st.accCur
+        setAccList(items, next, st.accLoopMode)
+        if (curChanged) accLoadCur(play = false)
+    }
+    fun clearAcc() {
+        mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accLoad(null); AccPreview.unload() }
+        _state.value.accItems.forEach { accFileOf(it.id).delete() }
+        prefs.edit().remove("acc_name").remove("acc_len_ms").apply()
+        setAccList(emptyList(), "", _state.value.accLoopMode)
+    }
+    /** 循环方式：播完停 → 单曲循环 → 列表循环 */
+    fun setAccLoopMode(m: Int) {
+        val v = AccLoop.clamp(m); val st = _state.value
+        setAccList(st.accItems, st.accCur, v)
+        AccPreview.looping = v == AccLoop.REPEAT_ONE
+        mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accCtl(4, if (v == AccLoop.REPEAT_ONE) 1f else 0f) }
+    }
+    /** 播放控制：0 卸载 1 播放 2 暂停 3 跳转（ms）4 循环 5 音量 */
+    fun accCtl(cmd: Int, v: Float = 0f) {
+        when (cmd) {
+            4 -> { setAccLoopMode(if (v > 0.5f) AccLoop.REPEAT_ONE else AccLoop.ONE); return }
+            5 -> { _state.value = _state.value.copy(accVol = v); prefs.edit().putFloat("acc_vol", v).apply() }
+            1 -> accWasPlaying = true
+            2 -> accWasPlaying = false
+        }
+        // test16：没在变声（注入进程没在跑）时，导入伴奏在 App 内本地预览播放；变声中照旧交给注入进程
+        if (!com.taocrypt.micmask.inject.MicInjector.liveOn) {
+            if (cmd == 5) AccPreview.vol = v
+            if (_state.value.accSrc == 2) accPreviewCtl(cmd, v)   // 同步做（只 mmap，很快），列表监视线程立刻能看到状态
+            return
+        }
+        mixExec.execute { com.taocrypt.micmask.inject.MicInjector.accCtl(cmd, v) }
+    }
+    private fun accPreviewCtl(cmd: Int, v: Float) {
+        val st = _state.value; val f = accFile
+        if (cmd == 0) { AccPreview.unload(); return }
+        if (cmd == 2) { AccPreview.pause(); return }
+        if (cmd != 1 && cmd != 3) return
+        if (!f.isFile || !AccPreview.load(f)) { if (cmd == 1) { accWasPlaying = false; _state.value = _state.value.copy(toast = tr("伴奏预览播放失败")) }; return }
+        AccPreview.vol = st.accVol; AccPreview.looping = st.accLoopMode == AccLoop.REPEAT_ONE
+        if (cmd == 3) AccPreview.seekMs(v.toInt()) else { AccPreview.play(); L.i("伴奏本地预览播放：${st.accName}") }
+    }
+    /** test16：调音台卡 / 悬浮窗显示的伴奏播放状态：变声中取注入进程电平应答 [mt]，否则取 App 内本地预览（没载入为 null） */
+    fun accPlay(mt: com.taocrypt.micmask.inject.MixMeter?): AccPlay? =
+        if (com.taocrypt.micmask.inject.MicInjector.liveOn) mt?.let { AccPlay(it.playing, it.posMs, it.lenMs) } else AccPreview.state()
+    /** test14：列表循环的「播完接下一首」——导入伴奏在播时每 400 ms 看一次电平应答，自然播完就切下一首并播放 */
+    @Volatile private var accWasPlaying = false
+    private val accWatch = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "acc-list").apply { isDaemon = true } }.apply {
+        scheduleWithFixedDelay({
+            runCatching {
+                val st = _state.value
+                val inj = com.taocrypt.micmask.inject.MicInjector
+                if (st.accSrc != 2 || st.accItems.isEmpty()) { accWasPlaying = false; return@runCatching }
+                if (!accWasPlaying) return@runCatching
+                // test16：没在变声时看 App 内本地预览
+                val mt = (if (inj.liveOn) inj.mixMeter()?.let { AccPlay(it.playing, it.posMs, it.lenMs) } else AccPreview.state()) ?: run { if (!inj.liveOn) accWasPlaying = false; return@runCatching }
+                if (AccList.endedNaturally(accWasPlaying, mt.playing, mt.posMs, mt.lenMs)) {
+                    accWasPlaying = false
+                    AccList.afterEnd(st.accItems, st.accCur, st.accLoopMode)?.let { id -> selectAcc(id, play = true); accWasPlaying = true }
+                } else if (!mt.playing && mt.lenMs > 0) accWasPlaying = false
+            }
+        }, 1000L, 400L, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    // ------------------------------------------------------------------ kX 机架（feat/kx-rack）
+    private val kxStore by lazy { com.taocrypt.micmask.kx.KxStore(ctx) }
+    private val kxLock = Any()
+    /** 注入进程里正在跑的那套：0 = 没有 */
+    private fun kxWanted(st: UiState) = st.kxOn && st.kxCur.isNotEmpty() && (st.liveMode == 2 || (st.liveMode == 0 && st.aiPostFx == AiPostFx.CARD))
+    /** 当前那套的可编辑副本（悬浮调音台改参数改的就是它）与对应的运行时差分器；都只在 kxLock 内访问 */
+    private var kxEdit: com.taocrypt.micmask.kx.KxRack? = null
+    private var kxEditId = ""
+    private var kxLive: com.taocrypt.micmask.kx.KxLive? = null
+    /** 注入进程里正在跑的是哪一套（与 kxLive 同源）；注入重启时 MicInjector.kxSig 清零即视为没有 */
+    private var kxLoadedId = ""
+    private val kxExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "kx-ui").apply { isDaemon = true } }
+    private var kxSaveF: java.util.concurrent.ScheduledFuture<*>? = null
+
+    private fun kxEditRack(id: String): com.taocrypt.micmask.kx.KxRack? {
+        if (id.isEmpty()) return null
+        if (kxEditId != id || kxEdit == null) { kxEdit = kxStore.load(id); kxEditId = id; kxLive = null; kxLoadedId = "" }
+        return kxEdit
+    }
+    /** 把当前机架同步到注入进程（只在声卡模式或 AI 后期套声卡时生效；同一套已载入时只改开关，参数走差分命令）。可在任意非主线程调用 */
+    private fun syncKx(st: UiState = _state.value) { synchronized(kxLock) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        if (!inj.liveOn) return
+        if (!kxWanted(st)) { if (inj.kxSig != 0) { inj.kx(1, null); inj.kxSig = 0; kxLoadedId = "" }; return }
+        val rack = kxEditRack(st.kxCur) ?: return
+        if (inj.kxSig != 0 && kxLoadedId == st.kxCur && kxLive != null) return
+        val live = runCatching { com.taocrypt.micmask.kx.KxLive(rack) }.getOrNull() ?: return
+        val img = live.compiled.image
+        val ok = inj.kx(1, img) == 1
+        if (ok) {
+            inj.kx(3, intArrayOf(1)); inj.kxSig = com.taocrypt.micmask.kx.KxStore.sig(img); kxLive = live; kxLoadedId = st.kxCur
+            L.i("UI kX 机架：已载入（${img.size} 字，${rack.slots.size} 个插件）")
+        } else L.w("UI kX 机架：注入进程载入失败")
+    } }
+
+    /** 悬浮调音台读当前那套（同一对象，改参数请走 [setKxParam] / [setKxMode]） */
+    fun kxRack(): com.taocrypt.micmask.kx.KxRack? = synchronized(kxLock) { kxEditRack(_state.value.kxCur) }
+
+    /** 改一个插件参数：差分命令即时下发注入进程，存盘与增益估计防抖 */
+    fun setKxParam(pgm: Int, idx: Int, v: Int) = kxEdit { live, rack -> if (live != null) live.setParam(pgm, idx, v) else { rack.slot(pgm)?.params?.let { if (idx in it.indices) it[idx] = v }; IntArray(0) } }
+    /** 插件运行方式：0 运行 / 1 旁路 / 2 静音 */
+    fun setKxMode(pgm: Int, mode: Int) = kxEdit { live, rack -> if (live != null) live.setMode(pgm, mode) else { rack.slot(pgm)?.takeIf { it.status != com.taocrypt.micmask.kx.KxRack.SKIP }?.mode = mode; IntArray(0) } }
+    /**
+     * 恢复参数：[defaults] = false 恢复导入值，true 恢复插件默认值（kX 源码默认参数 / 微码初值；没有来源的插件不动）；
+     * [pgm] = null 整套。正在跑时只下发差分命令（不整套重载）。
+     */
+    fun restoreKx(pgm: Int?, defaults: Boolean) = kxEdit(toast = if (defaults) tr("已恢复插件默认值") else tr("已恢复导入值")) { live, rack ->
+        if (live != null) { if (defaults) live.restoreDefaults(pgm) else live.restoreImported(pgm) }
+        else {
+            for (s in rack.slots) { if (pgm != null && s.pgm != pgm) continue
+                (if (defaults) s.defaults else s.orig)?.let { t -> t.copyInto(s.params, 0, 0, minOf(t.size, s.params.size)) } }
+            IntArray(0)
+        }
+    }
+    private fun kxEdit(toast: String? = null, f: (com.taocrypt.micmask.kx.KxLive?, com.taocrypt.micmask.kx.KxRack) -> IntArray) {
+        kxExec.execute {
+            runCatching {
+                val inj = com.taocrypt.micmask.inject.MicInjector
+                var kxItemsNew: List<com.taocrypt.micmask.kx.KxStore.Item>? = null
+                synchronized(kxLock) {
+                    val id = _state.value.kxCur
+                    val rack = kxEditRack(id) ?: return@execute
+                    val live = if (inj.liveOn && inj.kxSig != 0 && kxLoadedId == id) kxLive else null
+                    val cmds = f(live, rack)
+                    if (live == null) kxLive = null   // 没在跑：下次 syncKx 按新参数整套载入
+                    if (cmds.isNotEmpty()) inj.kx(2, cmds)
+                    kxItemsNew = kxStore.items(rack)
+                }
+                _state.value = _state.value.copy(kxRev = _state.value.kxRev + 1, kxItems = kxItemsNew ?: _state.value.kxItems, toast = toast ?: _state.value.toast)
+                kxSaveF?.cancel(false)
+                kxSaveF = kxExec.schedule({ runCatching { kxSaveAndGain() }.onFailure { L.e("kX 机架：保存参数失败", it) } }, 500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }.onFailure { L.e("kX 机架：改参数失败", it) }
+        }
+    }
+    private fun kxSaveAndGain() {
+        val (id, img) = synchronized(kxLock) {
+            val r = kxEdit ?: return
+            kxStore.save(kxEditId, r)
+            kxEditId to runCatching { r.compile().image }.getOrNull()
+        }
+        kxGain(id, img)
+    }
+    /** 机架总增益估计（参考引擎离线跑测试信号），结果写进状态给 kX 卡 / 悬浮调音台提示 */
+    private fun kxGain(id: String, img: IntArray?) {
+        val g = img?.let { runCatching { com.taocrypt.micmask.kx.KxUi.estimateGain(it) }.getOrNull() }
+        if (_state.value.kxCur != id) return
+        _state.value = _state.value.copy(kxGainDb = g?.db?.toFloat() ?: Float.NaN, kxGainHigh = g?.high == true)
+        if (g?.high == true) L.i("UI kX 机架：估计总增益 ${"%.1f".format(g.db)} dB、削波 ${"%.1f".format(g.clip * 100)}%，已在 kX 卡提示")
+    }
+    /** 切到上一套 / 下一套（悬浮调音台） */
+    fun stepKx(d: Int) {
+        val l = _state.value.kxRacks; if (l.isEmpty()) return
+        val i = l.indexOfFirst { it.id == _state.value.kxCur }
+        selectKx(l[((if (i < 0) 0 else i) + d).mod(l.size)].id)
+    }
+
+    // ———— test12：机架 / 皮肤列表的手动顺序与置顶（ListArrange，记在 Prefs kx_rack_order / kx_rack_pins、skin_order / skin_pins）————
+    private fun <T> arranged(key: String, l: List<T>, id: (T) -> String): Pair<List<T>, List<String>> {
+        val pins = ListArrange.decode(prefs.getString(key + "_pins", null))
+        val ord = ListArrange.arrange(l.map(id), ListArrange.decode(prefs.getString(key + "_order", null)), pins)
+        val by = l.associateBy(id)
+        return ord.mapNotNull { by[it] } to pins.filter { it in by }
+    }
+    private fun saveArr(key: String, r: Pair<List<String>, List<String>>) {
+        prefs.edit().putString(key + "_order", ListArrange.encode(r.first)).putString(key + "_pins", ListArrange.encode(r.second)).apply()
+    }
+    fun moveKxRack(from: Int, to: Int) { val l = _state.value.kxRacks.map { it.id }; saveArr("kx_rack", ListArrange.move(l, l.filter { it in _state.value.kxRackPins }, from, to)); Thread { kxRefresh() }.start() }
+    fun pinKxRack(id: String) { val l = _state.value.kxRacks.map { it.id }; saveArr("kx_rack", ListArrange.togglePin(l, l.filter { it in _state.value.kxRackPins }, id)); Thread { kxRefresh() }.start() }
+    fun moveSkin(from: Int, to: Int) { val l = _state.value.skins.map { it.id }; saveArr("skin", ListArrange.move(l, l.filter { it in _state.value.skinPins }, from, to)); Thread { skinRefresh() }.start() }
+    fun pinSkin(id: String) { val l = _state.value.skins.map { it.id }; saveArr("skin", ListArrange.togglePin(l, l.filter { it in _state.value.skinPins }, id)); Thread { skinRefresh() }.start() }
+    fun deleteKxMany(ids: Collection<String>) {
+        Thread {
+            synchronized(kxLock) { if (kxEditId in ids) { kxEdit = null; kxEditId = ""; kxLive = null; kxLoadedId = "" } }
+            ids.forEach { kxStore.delete(it) }; kxRefresh(); runCatching { syncKx() }
+        }.start()
+    }
+    /** 机架导出：每套存成 <名字>.kxrack（就是保存的 JSON，含当前参数、旁路与导入副本），可在「导入 .kx」里导回 */
+    fun shareKxRacks(ids: Collection<String>) {
+        Thread {
+            runCatching {
+                val files = kxStore.exportFiles(ids.toList(), java.io.File(ctx.cacheDir, "kxshare"))
+                shareFiles(files, "application/json")
+            }.onFailure { L.e("导出机架失败", it); _state.value = _state.value.copy(error = tr("分享失败：{0}", it.message)) }
+        }.start()
+    }
+    private fun shareFiles(files: List<java.io.File>, mime: String) {
+        if (files.isEmpty()) return
+        val uris = ArrayList(files.map { androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", it) })
+        val i = if (uris.size == 1) android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uris[0]).putExtra(android.content.Intent.EXTRA_TITLE, files[0].name)
+            else android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris)
+        i.type = mime; i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        i.clipData = android.content.ClipData.newRawUri(files[0].name, uris[0]).also { c -> uris.drop(1).forEach { c.addItem(android.content.ClipData.Item(it)) } }
+        ctx.startActivity(android.content.Intent.createChooser(i, tr("分享")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    fun deleteSkins(ids: Collection<String>) { Thread { ids.forEach { if (it != com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID) skinStore.delete(it) }; skinRefresh() }.start() }
+    fun shareSkins(ids: Collection<String>) {
+        Thread {
+            runCatching { shareFiles(skinStore.shareFiles(ids.toList()), com.taocrypt.micmask.skin.SkinStore.SHARE_MIME) }
+                .onFailure { L.e("分享皮肤失败", it); _state.value = _state.value.copy(error = tr("分享失败：{0}", it.message)) }
+        }.start()
+    }
+    /** 皮肤改名：改 manifest 的 name 后按原 id 重新打包保存（走整包校验），不改变当前启用的皮肤 */
+    fun renameSkin(id: String, name: String) {
+        val n = name.trim().take(64); if (n.isEmpty() || id == com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID) return
+        Thread {
+            runCatching {
+                val cur = skinStore.current
+                val d = com.taocrypt.micmask.skin.SkinDoc.fromPackage(skinStore.packageBytes(id) ?: return@runCatching)
+                d.name = n
+                skinStore.import(d.build().first)
+                skinStore.current = cur
+                skinRefresh()
+            }.onFailure { e -> L.e("皮肤改名失败", e); _state.value = _state.value.copy(toast = (e as? com.taocrypt.micmask.skin.SkinError)?.let { tr(it.key, *it.args) } ?: tr("保存皮肤失败")) }
+        }.start()
+    }
+
+    private fun kxRefresh(justImported: Boolean = false) {
+        val (list, kxPins) = arranged("kx_rack", kxStore.list()) { it.id }
+        var cur = kxStore.current
+        if (list.none { it.id == cur }) { cur = list.firstOrNull()?.id.orEmpty(); kxStore.current = cur }
+        val loaded = synchronized(kxLock) { kxEditRack(cur) }
+        val items = loaded?.let { kxStore.items(it) } ?: emptyList()
+        _state.value = _state.value.copy(kxOn = kxStore.on, kxRacks = list, kxRackPins = kxPins.toSet(), kxCur = cur, kxItems = items, kxLegacyOrig = loaded?.legacyOrig == true, kxJustImported = justImported, kxGainDb = Float.NaN, kxGainHigh = false)
+        if (cur.isNotEmpty()) kxExec.execute { runCatching { kxGain(cur, synchronized(kxLock) { kxEditRack(cur)?.let { r -> runCatching { r.compile().image }.getOrNull() } }) } }
+    }
+    fun initKx() { Thread { runCatching { kxRefresh() }.onFailure { L.e("kX 机架：读取保存的机架失败", it) }
+        // test23：重启 App 后 kX 开着但悬浮窗没出来——机架列表读完（kxCur 确定）后再按 kX 总开关补一次（已显示则不重复）
+        android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching { ensureKxMixer("启动") } } }.start() }
+    /** kX 总开关开着、有悬浮窗权限、悬浮窗却没在：补开（启动读完机架后 / 回到前台时）。重复调用安全：服务已加窗时 show 不会再加 */
+    private fun ensureKxMixer(why: String) {
+        if (CrashGuard.safeMode || !kxStore.on || KxMixerService.running || !canFloat()) return
+        L.i("kX机架悬浮窗：$why 时未显示，按 kX 总开关恢复（当前机架=${kxStore.current.ifEmpty { "无" }}）")
+        kxMixerFollow(true, ask = false)
+    }
+    /**
+     * test12：kX 总开关同时管悬浮调音台——开 = 启动 KxMixerService（没有悬浮窗权限时推出授权页，授权回来 [refreshLiveFloat] 自动打开），
+     * 关 = 一并关闭调音台。浮窗上的最小化只收成侧边方块，不走这里。
+     */
+    fun setKxOn(on: Boolean) {
+        kxStore.on = on; _state.value = _state.value.copy(kxOn = on)
+        Thread { runCatching { syncKx() } }.start()
+        kxMixerFollow(on, ask = true)
+    }
+    @Volatile private var kmWaitPerm = false
+    private fun kxMixerFollow(on: Boolean, ask: Boolean) {
+        if (!on) { kmWaitPerm = false; if (KxMixerService.running) KxMixerService.toggle(ctx, false); _state.value = _state.value.copy(kxMixer = false); return }
+        if (CrashGuard.safeMode) return
+        if (canFloat()) { kmWaitPerm = false; if (!KxMixerService.running) KxMixerService.toggle(ctx, true); _state.value = _state.value.copy(kxMixer = true) }
+        else if (ask) { kmWaitPerm = true; _state.value = _state.value.copy(toast = tr("kX机架悬浮窗需要「显示在其他应用上层」权限，授权后自动打开")); requestFloatPermission() }
+    }
+    fun selectKx(id: String) {
+        Thread { kxStore.current = id; kxRefresh(); runCatching { syncKx() } }.start()
+    }
+    fun deleteKx(id: String) {
+        Thread { synchronized(kxLock) { if (kxEditId == id) { kxEdit = null; kxEditId = ""; kxLive = null; kxLoadedId = "" } }; kxStore.delete(id); kxRefresh(); runCatching { syncKx() } }.start()
+    }
+    /** test13：机架单项菜单「复制」：当前那套以内存编辑副本为准 */
+    fun copyKxRack(id: String) {
+        Thread {
+            runCatching {
+                val r = synchronized(kxLock) { if (kxEditId == id && kxEdit != null) kxEdit!! else kxStore.load(id) } ?: return@runCatching
+                kxStore.copy(r, tr("{0}（副本）", r.name).take(48))
+                kxRefresh()
+                _state.value = _state.value.copy(toast = tr("已复制"))
+            }.onFailure { L.e("kX 机架：复制失败", it) }
+        }.start()
+    }
+    /** test13：机架单项菜单「整套恢复导入值」：不是当前那套就先设为当前 */
+    fun restoreKxRack(id: String) {
+        if (id == _state.value.kxCur) { restoreKx(null, false); return }
+        Thread { kxStore.current = id; kxRefresh(); runCatching { syncKx() }; restoreKx(null, false) }.start()
+    }
+    /** 机架改名（显示名存在该套 JSON 里；当前正在编辑的那套直接改内存副本再存） */
+    fun renameKx(id: String, name: String) {
+        val n = name.trim().take(48); if (n.isEmpty() || id.isEmpty()) return
+        Thread {
+            runCatching {
+                synchronized(kxLock) {
+                    val r = if (kxEditId == id && kxEdit != null) kxEdit!! else kxStore.load(id) ?: return@runCatching
+                    r.name = n; kxStore.save(id, r)
+                }
+                kxRefresh()
+            }.onFailure { L.e("kX 机架：改名失败", it) }
+        }.start()
+    }
+    /** 声卡页「固定到首页」：pin = true 固定到第一个空格（满了返回 false），false 取消固定；kxRev +1 让悬浮调音台重读 */
+    fun setKxPin(pgm: Int, idx: Int, pin: Boolean): Boolean {
+        val id = _state.value.kxCur; if (id.isEmpty()) return false
+        val p = com.taocrypt.micmask.kx.KxPins.get(prefs, id)
+        val at = com.taocrypt.micmask.kx.KxPins.indexOf(p, pgm, idx)
+        if (pin) {
+            if (at >= 0) return true
+            val free = com.taocrypt.micmask.kx.KxPins.firstFree(p); if (free < 0) return false
+            p[free] = pgm to idx
+        } else { if (at < 0) return true; p[at] = null }
+        com.taocrypt.micmask.kx.KxPins.put(prefs, id, p)
+        _state.value = _state.value.copy(kxRev = _state.value.kxRev + 1)
+        return true
+    }
+    fun kxPins(): Array<Pair<Int, Int>?> = com.taocrypt.micmask.kx.KxPins.get(prefs, _state.value.kxCur)
+    /** 声卡页状态行：注入进程的 kX 电平 / 负载 / 延迟（binder 调用，别在主线程） */
+    fun kxMeter(): FloatArray? = com.taocrypt.micmask.inject.MicInjector.kxMeter()
+    fun clearKxImport() { _state.value = _state.value.copy(kxJustImported = false) }
+    /** 导入 kX「保存设置」文件（.kx）：存成新的一套并设为当前，结果清单显示在 kX 机架卡里 */
+    fun importKx(u: android.net.Uri) {
+        Thread {
+            runCatching {
+                val name = runCatching { ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } }.getOrNull()
+                    ?: u.lastPathSegment.orEmpty()
+                val bytes = ctx.contentResolver.openInputStream(u)!!.use { s ->
+                    val b = java.io.ByteArrayOutputStream(); val buf = ByteArray(16384); var t = 0
+                    while (true) { val n = s.read(buf); if (n < 0) break; t += n; require(t <= com.taocrypt.micmask.kx.KxFile.MAX_BYTES) { "too large" }; b.write(buf, 0, n) }
+                    b.toByteArray()
+                }
+                if (com.taocrypt.micmask.kx.KxStore.looksLikeRackJson(bytes)) kxStore.importJson(bytes, name) else kxStore.import(bytes, name)
+            }.onSuccess {
+                kxRefresh(justImported = true)
+                val c = _state.value.kxItems.groupingBy { it.status }.eachCount()
+                L.i("UI 导入 kX 机架：已支持 ${c[0] ?: 0}、近似 ${c[1] ?: 0}、跳过 ${c[2] ?: 0}")
+                runCatching { syncKx() }
+            }.onFailure { e ->
+                L.e("导入 kX 机架失败", e)
+                importFailed(tr("导入机架失败"), tr("不是可识别的 kX 设置文件（需要 kX 调音台「保存设置」导出的 .kx）"))
+            }
+        }.start()
+    }
+    // ———— kX 悬浮调音台与 .mkxs 皮肤 ————
+    private val skinStore by lazy { com.taocrypt.micmask.skin.SkinStore(ctx) }
+    /** test12 起悬浮调音台跟随 kX 总开关（旧的独立开关 km_on 只在首次启动时清掉，之后忽略）；保留给浮窗长按小球 = 关 kX */
+    fun setKxMixer(on: Boolean) = setKxOn(on)
+    /** test14：调音台单独的悬浮窗（ConsoleFloatService），记在 cm_float；没有悬浮窗权限时推出授权页，授权回来自动打开 */
+    @Volatile private var cmWaitPerm = false
+    fun setConsoleFloat(on: Boolean) {
+        prefs.edit().putBoolean("cm_float", on).apply()
+        if (!on) { cmWaitPerm = false; if (ConsoleFloatService.running) ConsoleFloatService.toggle(ctx, false); _state.value = _state.value.copy(consoleFloat = false); return }
+        if (CrashGuard.safeMode) return
+        if (canFloat()) { cmWaitPerm = false; if (!ConsoleFloatService.running) ConsoleFloatService.toggle(ctx, true); _state.value = _state.value.copy(consoleFloat = true) }
+        else { cmWaitPerm = true; _state.value = _state.value.copy(toast = tr("悬浮调音台需要「显示在其他应用上层」权限，授权后自动打开")); requestFloatPermission() }
+    }
+    private fun restoreKxMixer() {
+        if (CrashGuard.safeMode) return
+        if (prefs.contains("km_on")) prefs.edit().remove("km_on").apply()
+        if (kxStore.on && kxStore.current.isNotEmpty()) kxMixerFollow(true, ask = false)
+        L.i("kX机架悬浮窗：启动恢复 kX=${kxStore.on} 机架=${kxStore.current.ifEmpty { "无" }} 权限=${canFloat()} 已显示=${KxMixerService.running}")
+    }
+    private fun skinRefresh() {
+        val (l, sp) = arranged("skin", runCatching { skinStore.list() }.getOrDefault(emptyList())) { it.id }
+        var cur = skinStore.current
+        if (cur.isNotEmpty() && l.none { it.id == cur }) { cur = ""; skinStore.current = "" }
+        _state.value = _state.value.copy(skins = l, skinPins = sp.toSet(), skinCur = cur, skinLowPower = skinStore.lowPower)
+    }
+    fun initSkins() { Thread { runCatching { skinRefresh() } }.start() }
+    /** 导入 .mkxs：整包校验（大小 / 条目 / 路径 / 图片 / 视频 / 字体 / 脚本），不过就整包拒收并提示原因 */
+    fun importSkin(u: android.net.Uri) {
+        Thread {
+            runCatching {
+                val bytes = ctx.contentResolver.openInputStream(u)!!.use { s ->
+                    val b = java.io.ByteArrayOutputStream(); val buf = ByteArray(65536); var t = 0L
+                    while (true) { val n = s.read(buf); if (n < 0) break; t += n
+                        if (t > com.taocrypt.micmask.skin.SkinPackage.MAX_PACKAGE) throw com.taocrypt.micmask.skin.SkinError("皮肤包过大（上限 {0} MB）", com.taocrypt.micmask.skin.SkinPackage.MAX_PACKAGE shr 20)
+                        b.write(buf, 0, n) }
+                    b.toByteArray()
+                }
+                skinStore.import(bytes)
+            }.onSuccess { id ->
+                L.i("UI 导入皮肤：$id"); skinRefresh()
+                _state.value = _state.value.copy(toast = tr("皮肤已导入并启用"))
+            }.onFailure { e ->
+                L.w("导入皮肤失败：${e.message}")
+                val msg = (e as? com.taocrypt.micmask.skin.SkinError)?.let { tr(it.key, *it.args) } ?: tr("不是有效的 .mkxs 皮肤包")
+                importFailed(tr("导入皮肤失败"), msg)
+            }
+        }.start()
+    }
+    // ———— App 内皮肤编辑器 ————
+    /** 编辑器用：皮肤原包（[id] 空 = 内置默认） */
+    fun skinBytes(id: String): ByteArray? = runCatching { skinStore.packageBytes(id) }.getOrNull()
+    fun skinIds(): Set<String> = runCatching { skinStore.ids() }.getOrDefault(emptySet())
+    /** 保存编辑器产物：走与导入同一套整包校验，存为皮肤并启用。返回错误文字（null = 成功） */
+    fun saveEditedSkin(bytes: ByteArray): String? = runCatching { skinStore.import(bytes) }.fold(
+        onSuccess = { id -> L.i("UI 皮肤编辑器：保存 $id（${bytes.size} 字节）"); skinRefresh(); null },
+        onFailure = { e -> (e as? com.taocrypt.micmask.skin.SkinError)?.let { tr(it.key, *it.args) } ?: (e.message ?: tr("保存皮肤失败")) })
+    fun selectSkin(id: String) { Thread { skinStore.current = if (id == com.taocrypt.micmask.skin.SkinStore.DEFAULT_ID) "" else id; skinRefresh() }.start() }
+    fun deleteSkin(id: String) { Thread { skinStore.delete(id); skinRefresh() }.start() }
+    fun setSkinLowPower(v: Boolean) { skinStore.lowPower = v; _state.value = _state.value.copy(skinLowPower = v) }
+    /** 分享皮肤原包（文件名 .mkxs，MIME application/zip） */
+    fun shareSkin(id: String) {
+        Thread {
+            runCatching {
+                val f = skinStore.shareFile(id) ?: return@Thread
+                val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+                val i = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = com.taocrypt.micmask.skin.SkinStore.SHARE_MIME
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri); putExtra(android.content.Intent.EXTRA_TITLE, f.name)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                ctx.startActivity(android.content.Intent.createChooser(i, tr("分享")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { L.e("分享皮肤失败", it); _state.value = _state.value.copy(error = tr("分享失败：{0}", it.message)) }
+        }.start()
+    }
+
+    /** 声卡 JamesDSP 设置（保存并即时下发） */
+    fun setJdsp(c: com.taocrypt.micmask.inject.JdspCfg) {
+        _state.value = _state.value.copy(jdsp = c); prefs.edit().putString("jdsp_card", c.toJson()).apply()
+        pushIfActive(2)
+    }
+    /** 声卡模块卡总开关：关 = 这些参数回中性（先记下当前值）；开 = 恢复上次记下的值，没有就用默认值 */
+    fun setFxModule(idxs: IntArray, on: Boolean, defaults: Map<Int, Float>) {
+        val n = FxChain.neutral(); val l = _state.value.fxCard.toMutableList(); val key = "fxmod_" + idxs.first()
+        if (!on) {
+            prefs.edit().putString(key, idxs.joinToString(",") { l[it].toString() }).apply()
+            idxs.forEach { l[it] = n[it] }
+        } else {
+            val bak = prefs.getString(key, null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
+            if (bak != null && bak.size == idxs.size && idxs.indices.any { kotlin.math.abs(bak[it] - n[idxs[it]]) > 1e-3f }) idxs.forEachIndexed { k, i -> l[i] = bak[k] }
+            else defaults.forEach { (i, v) -> l[i] = v }
+        }
+        _state.value = _state.value.copy(fxCard = l, fxCardPreset = "自定义"); prefs.edit().putString("fx_card", l.joinToString(",")).putString("fx_card_preset", "自定义").apply()
+        pushIfActive(2)
+    }
+    /** 导入 RootlessJamesDSP 预设 tar：映射到声卡参数与 JamesDSP 引擎，结果清单显示在声卡页 */
+    fun importJdspPreset(u: android.net.Uri) {
+        Thread {
+            val r = runCatching {
+                val bytes = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }
+                require(bytes.size < 32 shl 20) { "too large" }
+                JdspPresetImport.parse(bytes, _state.value.fxCard.toFloatArray(), _state.value.jdsp)
+            }
+            r.onSuccess { res ->
+                val l = res.fx.toList()
+                _state.value = _state.value.copy(fxCard = l, fxCardPreset = "自定义", jdsp = res.jdsp, jdspImport = res.items)
+                prefs.edit().putString("fx_card", l.joinToString(",")).putString("fx_card_preset", "自定义").putString("jdsp_card", res.jdsp.toJson()).apply()
+                L.i("UI 导入 JamesDSP 预设：" + res.items.joinToString("；") { "${it.label}=${it.status}" })
+                runCatching { pushIfActive(2) }
+            }.onFailure { e ->
+                L.e("导入 JamesDSP 预设失败", e)
+                importFailed(tr("导入预设失败"), tr("不是可识别的 JamesDSP 预设（需要 RootlessJamesDSP 导出的 .tar）"))
+            }
+        }.start()
+    }
+    fun clearJdspImport() { _state.value = _state.value.copy(jdspImport = null) }
+    /** 载入 liveprog（EEL2）脚本文本 */
+    fun loadLiveprog(u: android.net.Uri) {
+        Thread {
+            runCatching {
+                val txt = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }.also { require(it.size < 1 shl 20) }.toString(Charsets.UTF_8)
+                val name = u.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+                setJdsp(_state.value.jdsp.copy(on = true, liveOn = true, live = txt, liveName = name))
+            }.onFailure { importFailed(tr("导入脚本失败"), tr("读取脚本失败")) }
+        }.start()
+    }
     /** after-211：AI 后期效果。src 见 AiPostFx；变声中即时生效（只 setFx，不重载模型） */
     fun setAiPostFx(src: Int) {
         val v = AiPostFx.sanitize(src)
@@ -1525,16 +2456,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun initFx() {
         current = this
         vcfgEnsure()
+        migrateRenamedPresets()
         _state.value = _state.value.copy(voiceTab = prefs.getInt("voice_tab", 0), sounds = SoundBoard.list(ctx), sfxTab = prefs.getInt("sfx_tab", 0), gridLayout = prefs.getBoolean("grid_layout", true),
             sfxGain = prefs.getFloat("sfx_gain", 0.8f), sfxLoop = prefs.getBoolean("sfx_loop", false),
-            sfxMonFx = prefs.getBoolean("sfx_mon_fx", false), sfxMonLocal = prefs.getBoolean("sfx_mon_local", false), fx = loadFx("fx"), fxPreset = prefs.getString("fx_preset", "原声") ?: "原声",
+            sfxMonFx = sfxMonInit(), sfxMonLocal = sfxMonInit(), fx = loadFx("fx"), fxPreset = prefs.getString("fx_preset", "原声") ?: "原声",
             fxCard = loadFx("fx_card"), fxCardPreset = prefs.getString("fx_card_preset", "原声") ?: "原声",
+            jdsp = com.taocrypt.micmask.inject.JdspCfg.fromJson(prefs.getString("jdsp_card", null)),
             aiPostFx = AiPostFx.sanitize(prefs.getInt(AiPostFx.KEY, AiPostFx.NONE)), aiPostFxLast = AiPostFx.sanitizeLast(prefs.getInt(AiPostFx.KEY_LAST, AiPostFx.NORMAL)),
             userPresets = mapOf(1 to loadUserPresets(1), 2 to loadUserPresets(2)),
             pitchSemis = prefs.getFloat("pitch_semis", 0f), aiSemis = prefs.getFloat("ai_semis", 0f),
             aiGain = prefs.getFloat("ai_gain", 0f), pitchGain = prefs.getFloat("pitch_gain", 0f), liveMonitor = prefs.getBoolean("monitor", false), liveMode = prefs.getInt("live_mode", 0),
             aiTier = prefs.getInt("ai_tier", 0), aiGate = migrateGate(),
             aiFeatTh = prefs.getInt("ai_feat_th", 3), aiSynTh = prefs.getInt("ai_syn_th", 4), showLatNum = prefs.getBoolean(KEY_SHOW_LAT_NUM, true))
+        initKx()
+        initMix()
+        initSkins()
         syncTune()
         com.taocrypt.micmask.inject.MicInjector.monVol = monVolume()
     }
@@ -1559,7 +2495,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         inj.tuneAdpf = aiAdpfTight()
         inj.tuneSched = com.taocrypt.micmask.RvcSched.pack(aiSchedMode(), aiBacklog(), aiNpuGrey())
         inj.tuneVoc = aiTuneVoc()
-        inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnOut = aiDnOut()
+        inj.tuneRms = aiRms(); inj.tuneFormant = aiFormant(); inj.tuneFormantAlgo = aiFormantAlgo(); inj.tunePl = aiPhaseLock(); inj.tuneDnIn = aiDnIn(); inj.tuneDnAlgo = aiDnAlgo(); inj.tuneDnDry = aiDnDry(); inj.tuneDnOut = aiDnOut()
         inj.tuneMic = aiMic()
         inj.tuneBtLazy = btLazy()
         inj.tuneFirstSpeechGuard = aiFirstSpeechGuard()
@@ -1826,6 +2762,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun aiDnIn(): Boolean = prefs.getBoolean("ai_dn_in", false)
     fun aiDnOut(): Boolean = prefs.getBoolean("ai_dn_out", false)
     fun setAiDnIn(v: Boolean) { prefs.edit().putBoolean("ai_dn_in", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnIn = v; commitAiTune() }
+    /** 输入降噪算法：0 = AI 降噪（GTCRN，默认）1 = 轻量（谱门限）；保留原声 %（GTCRN，默认 25）。即时生效 */
+    fun aiDnAlgo(): Int = prefs.getInt("ai_dn_algo", 0).coerceIn(0, 1)
+    fun aiDnDry(): Int = prefs.getInt("ai_dn_dry", 25).coerceIn(0, 100)
+    fun setAiDnAlgo(v: Int) { prefs.edit().putInt("ai_dn_algo", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnAlgo = v; commitAiTune() }
+    fun setAiDnDry(v: Int) { prefs.edit().putInt("ai_dn_dry", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnDry = v }
     fun setAiDnOut(v: Boolean) { prefs.edit().putBoolean("ai_dn_out", v).apply(); com.taocrypt.micmask.inject.MicInjector.tuneDnOut = v; commitAiTune() }
     /** 响度跟随 / 共振峰：不重载，松手后 commitAiTune 推给运行中的引擎；相位锁定会重载合成器 */
     fun setAiRms(v: Float) { prefs.edit().putFloat("ai_rms", v).apply(); vcfgTouch(); com.taocrypt.micmask.inject.MicInjector.tuneRms = v; clipEngine?.rmsFollow = v }
@@ -2086,6 +3027,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    /** 高频补全模型导入的累计：校验通过的、出错说明 */
+    private class SrBatch { val ok = LinkedHashSet<Mv2Import.Spec>(); val errs = ArrayList<String>() }
+
+    /**
+     * 是高频补全模型（lavasr_v2.fp16.onnx / lavasr_v2.int8.onnx / novasr.onnx）就导入并返回 true，不是返回 false。
+     * 和 MeanVC2 文件一样经 MeanVc2Store.importOne 流式写 .part、算 sha256、按 Mv2Import.SR 校验，通过后写 .ok_<集合>.json（同下载完成）。
+     */
+    private fun srImportEntry(name: String, input: java.io.InputStream, b: SrBatch, tick: (String, Long) -> Unit = { _, _ -> }): Boolean {
+        val spec = Mv2Import.identifySr(name) ?: return false
+        if (spec.name != name.substringAfterLast('/')) L.i("高频补全手动导入：$name 按 ${spec.name} 识别")
+        if (bweStage.value != null) { b.errs += tr("{0}：高频补全模型正在下载，下完或取消后再导入", spec.name); L.w("高频补全手动导入：正在下载，跳过 $name"); return true }
+        val r = runCatching { MeanVc2Store.importOne(ctx, spec, input) { n -> tick(spec.name, n) } }
+            .getOrElse { MeanVc2Store.Imported(spec, tr("{0} 导入失败：{1}", spec.name, it.message ?: it.javaClass.simpleName)) }
+        if (r.err == null) b.ok += spec else b.errs += r.err
+        return true
+    }
+
+    /** 高频补全导入结束的提示（没有高频补全文件返回 null）；当前不是声纹音色时说明去哪里打开 */
+    private fun srBatchMsg(b: SrBatch): String? {
+        if (b.ok.isEmpty() && b.errs.isEmpty()) return null
+        val parts = ArrayList<String>()
+        if (b.ok.isNotEmpty()) {
+            val mv2 = runCatching { liveVoiceMv2() }.getOrDefault(false)
+            parts += tr("已导入高频补全模型 {0}", b.ok.joinToString("、") { it.label }) +
+                (if (mv2) "" else "；" + tr("在声纹音色（MeanVC2）的实验功能里打开高频补全"))
+            bweGen.intValue++   // 实验功能里的高频补全条目（模型占用、删除按钮）重算
+        }
+        if (b.errs.isNotEmpty()) parts += tr("未导入：{0}", b.errs.joinToString("；"))
+        L.i("高频补全手动导入：通过 ${b.ok.joinToString { it.name }.ifEmpty { "无" }}；失败 ${b.errs.size} 个")
+        return parts.joinToString("；")
+    }
+
     /** 导入结束的提示：通过几个、实时套装还缺哪些、哪个不对 */
     private fun mv2BatchMsg(b: Mv2Batch): String? {
         if (b.ok.isEmpty() && b.errs.isEmpty() && !b.spkNoConsent) return null
@@ -2107,7 +3080,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (mvxBusy() || mvxPreview.value == 1) { toast(tr("正在处理，请稍候")); return }
         mvxMsg.value = null
         mvxJob = viewModelScope.launch(Dispatchers.IO) {
-            val b = Mv2Batch(); var other = 0
+            val b = Mv2Batch(); val sb = SrBatch(); var other = 0
             try {
                 for (u in uris) {
                     val disp = queryName(u) ?: u.lastPathSegment.orEmpty()
@@ -2116,13 +3089,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (disp.lowercase().endsWith(".zip")) {
                         ctx.contentResolver.openInputStream(u)!!.use { raw ->
                             java.util.zip.ZipInputStream(raw.buffered(1 shl 20)).use { z ->
-                                while (true) { val e = z.nextEntry ?: break; if (!e.isDirectory && !mv2ImportEntry(e.name, z, b, tick)) other++ }
+                                while (true) { val e = z.nextEntry ?: break; if (!e.isDirectory && !mv2ImportEntry(e.name, z, b, tick) && !srImportEntry(e.name, z, sb, tick)) other++ }
                             }
                         }
                     } else if (Mv2Import.identify(disp) != null) ctx.contentResolver.openInputStream(u)!!.use { mv2ImportEntry(disp, it, b, tick) }
+                    else if (Mv2Import.identifySr(disp) != null) ctx.contentResolver.openInputStream(u)!!.use { srImportEntry(disp, it, sb, tick) }
                     else other++
                 }
-                mvxMsg.value = mv2BatchMsg(b) ?: tr("没找到 MeanVC2 模型文件（fbank.onnx、asr.int8.onnx、dit.int8.onnx、vocos.int8.onnx、gtm.onnx、speaker.int8.onnx，或装着它们的 zip）")
+                val srMsg = withContext(Dispatchers.Main) { srBatchMsg(sb) }
+                mvxMsg.value = listOfNotNull(mv2BatchMsg(b), srMsg).joinToString("；").ifEmpty { null } ?: tr("没找到 MeanVC2 模型文件（fbank.onnx、asr.int8.onnx、dit.int8.onnx、vocos.int8.onnx、gtm.onnx、speaker.int8.onnx，或装着它们的 zip）")
             } catch (t: Throwable) {
                 L.e("MeanVC2 手动导入失败", t); mvxMsg.value = tr("导入失败：{0}", t.message ?: t.javaClass.simpleName)
             } finally { mvxStage.value = null }
@@ -2647,8 +3622,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 首句缓冲保护（PR #9，实验）：清掉键 = 关
         prefs.edit().remove("ai_first_speech_guard").apply(); com.taocrypt.micmask.inject.MicInjector.tuneFirstSpeechGuard = false
         setAiPin(true); setAiMic(0); setIndexCap(IndexConvert.CAP_DEFAULT)
-        prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).apply()
+        prefs.edit().putBoolean("ai_dn_in", false).putBoolean("ai_dn_out", false).remove("ai_dn_algo").remove("ai_dn_dry").apply()
         com.taocrypt.micmask.inject.MicInjector.tuneDnIn = false; com.taocrypt.micmask.inject.MicInjector.tuneDnOut = false
+        com.taocrypt.micmask.inject.MicInjector.tuneDnAlgo = 0; com.taocrypt.micmask.inject.MicInjector.tuneDnDry = 25
         // 高频补全（实验功能里，MeanVC2）：关、引擎与精度回到「自动」；已下载的模型保留。开关 / 引擎经 bwePush 即时下发，精度下次开始变声生效
         BweSr.setOn(ctx, false); BweSr.setEngine(ctx, BweSr.Engine.AUTO); BweSr.setPrec(ctx, BweSr.Prec.AUTO); bweGen.intValue++; bwePush()
         // 当前音色的音色参数（纯逻辑见 VoiceCfg.resetStore）
@@ -2871,7 +3847,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (uris.isEmpty() || _state.value.sfxBusy.isNotEmpty()) return
         val ok0 = if (fx) uris.filter { SoundBoard.isMim3(ctx, it) } else uris
         val skipped = uris.size - ok0.size
-        if (ok0.isEmpty()) { _state.value = _state.value.copy(toast = tr("音效包只支持 .mim3 文件")); return }
+        if (ok0.isEmpty()) { importFailed(tr("导入音效包失败"), tr("音效包只支持 .mim3 文件")); return }
         viewModelScope.launch {
             var ok = 0; var fail = ""
             ok0.forEachIndexed { i, u ->
@@ -2879,6 +3855,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { if (fx) SoundBoard.importMim3Uri(ctx, u).size else { SoundBoard.importUri(ctx, u, SoundBoard.PACK_LOCAL); 1 } } }
                     .onSuccess { ok += it }.onFailure { L.e("素材导入失败", it); fail = it.message ?: tr("未知错误") }
             }
+            if (ok == 0 && fail.isNotEmpty()) { _state.value = _state.value.copy(sfxBusy = "", sounds = SoundBoard.list(ctx)); importFailed(if (fx) tr("导入音效包失败") else tr("导入本地音频失败"), tr("失败：{0}", fail)); return@launch }
             _state.value = _state.value.copy(sfxBusy = "", sounds = SoundBoard.list(ctx),
                 toast = tr("已导入 {0} 个", ok) + (if (skipped > 0) tr("，跳过 {0} 个非 .mim3", skipped) else "") + if (fail.isNotEmpty()) tr("，失败：{0}", fail) else "")
         }
@@ -3087,14 +4064,65 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun deleteSound(s: SoundBoard.Sound) { if (_state.value.sfxPlaying == s.id) stopSound(); SoundBoard.delete(s); refreshSounds() }
     fun renameSound(s: SoundBoard.Sound, n: String) { if (!SoundBoard.rename(s, n)) _state.value = _state.value.copy(toast = tr("重名或无法改名")); refreshSounds() }
-    fun setSfxGain(v: Float) { _state.value = _state.value.copy(sfxGain = v); prefs.edit().putFloat("sfx_gain", v).apply() }
+    fun setSfxGain(v: Float) {
+        _state.value = _state.value.copy(sfxGain = v); prefs.edit().putFloat("sfx_gain", v).apply()
+        // 正在放的那一份即时改音量（以前要下次播放才生效，变声中拖音量没反应）：注入进程里送麦的一份 + 本机外放的一份
+        if (_state.value.sfxPlaying != null) {
+            // 变声中、耳返关时的「送麦时外放」那一份还要乘调音台音效耳返增益（feat/kx-rack test20），与 setMixAll 一致
+            SpeakerSfx.setGain(if (sfxLocalMon) SfxMonitorRule.localGain(v, true, com.taocrypt.micmask.inject.ConsoleMix.SfxMon.gain(_state.value.mix.toFloatArray())) else v)
+            val inj = com.taocrypt.micmask.inject.MicInjector
+            if (inj.liveOn && !_state.value.sfxViaSpeaker) viewModelScope.launch(Dispatchers.IO) { inj.sfxCtl(2, (v * 1000).toInt()) }
+        }
+    }
     fun setSfxLoop(v: Boolean) { _state.value = _state.value.copy(sfxLoop = v); prefs.edit().putBoolean("sfx_loop", v).apply() }
-    /** 送音时同时外放：[fx]=true 音效包页，false 本地音频页 */
+    /** 正在放的这一份的进度：[位置, 总长]（采样，16 kHz）；查不到返回 null */
+    fun sfxProgress(): IntArray? {
+        if (_state.value.sfxPlaying == null) return null
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        val r = if (!_state.value.sfxViaSpeaker && inj.liveOn) inj.sfxCtl(0) else SpeakerSfx.state()
+        return r?.takeIf { it[1] > 0 }
+    }
+    /** 拖动进度：跳到 [frac]（0..1）。送麦的那一份和「送音时同时外放」的那一份一起跳 */
+    fun sfxSeekTo(frac: Float) {
+        val id = _state.value.sfxPlaying ?: return
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        val via = _state.value.sfxViaSpeaker
+        viewModelScope.launch(Dispatchers.IO) {
+            val loc = SpeakerSfx.state()
+            val len = if (!via && inj.liveOn) inj.sfxCtl(0)?.get(1) ?: 0 else loc[1]
+            if (len <= 0) return@launch
+            val pos = (frac.coerceIn(0f, 1f) * (len - 1)).toInt()
+            if (!via && inj.liveOn) inj.sfxCtl(1, pos)
+            if (loc[1] > 0) SpeakerSfx.seek(pos)
+            L.i("音效跳转：$id → ${pos * 1000L / SoundBoard.SR}ms / ${len * 1000L / SoundBoard.SR}ms（${if (via) "外放" else "送麦"}）")
+        }
+    }
+    /**
+     * 等这次播放放完再清掉「正在播放」：按实际播放位置查（拖动进度后也对得上）；
+     * 注入服务太旧（不支持查询）时退回以前的按时长估算。
+     */
+    private suspend fun awaitSfxEnd(id: String, viaInj: Boolean, n: Int) {
+        val inj = com.taocrypt.micmask.inject.MicInjector
+        val q: suspend () -> IntArray? = { kotlinx.coroutines.withContext(Dispatchers.IO) { if (viaInj) inj.sfxCtl(0) else SpeakerSfx.state() } }
+        if (viaInj && q() == null) {
+            if (!_state.value.sfxLoop) { kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100); if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null) }
+            return
+        }
+        if (_state.value.sfxLoop) return
+        kotlinx.coroutines.delay(300)
+        while (_state.value.sfxPlaying == id) {
+            val r = q()
+            if (r == null || r[1] <= 0) { if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null); return }
+            kotlinx.coroutines.delay(250)
+        }
+    }
+    /** 2.1.4-alpha.18：音效包、本地音频两页的「送麦时外放」改为同一个开关（以前各存各的）；旧设置任一页开着就算开 */
+    private fun sfxMonInit() = prefs.getBoolean("sfx_mon_fx", false) || prefs.getBoolean("sfx_mon_local", false)
     fun setSfxMonitor(fx: Boolean, v: Boolean) {
-        _state.value = if (fx) _state.value.copy(sfxMonFx = v) else _state.value.copy(sfxMonLocal = v)
-        prefs.edit().putBoolean(if (fx) "sfx_mon_fx" else "sfx_mon_local", v).apply()
+        _state.value = _state.value.copy(sfxMonFx = v, sfxMonLocal = v)
+        prefs.edit().putBoolean("sfx_mon_fx", v).putBoolean("sfx_mon_local", v).apply()
         if (!v && _state.value.sfxPlaying != null && com.taocrypt.micmask.inject.MicInjector.liveOn) SpeakerSfx.stopSfx()
-        L.i("UI 送音时同时外放（${if (fx) "音效包" else "本地音频"}）→ $v")
+        L.i("UI 送音时同时外放（${if (fx) "音效包" else "本地音频"}页，两页同步）→ $v")
     }
     private fun stopSoundLocal() { sfxJob?.cancel(); sfxJob = null; if (_state.value.sfxPlaying != null) _state.value = _state.value.copy(sfxPlaying = null) }
     fun stopSound() { stopSoundLocal(); com.taocrypt.micmask.inject.MicInjector.stopSfx(); SpeakerSfx.stopSfx() }
@@ -3104,11 +4132,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.sfxPlaying == id) { stopSound(); return }
         val s = _state.value.sounds.firstOrNull { it.id == id } ?: SoundBoard.find(ctx, id) ?: return
         sfxJob?.cancel()
-        _state.value = _state.value.copy(sfxPlaying = id, toast = tr("外放：{0}", s.name))
+        sfxLocalMon = false
+        _state.value = _state.value.copy(sfxPlaying = id, sfxViaSpeaker = true, toast = tr("外放：{0}", s.name))
         sfxJob = viewModelScope.launch {
             val n = kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
             if (n <= 0) { _state.value = _state.value.copy(sfxPlaying = null, toast = tr("播放失败")); return@launch }
-            if (!_state.value.sfxLoop) { kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100); if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null) }
+            awaitSfxEnd(id, false, n)
         }
     }
 
@@ -3116,14 +4145,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.sfxPlaying == id) { stopSound(); return }
         val s = _state.value.sounds.firstOrNull { it.id == id } ?: SoundBoard.find(ctx, id) ?: return
         sfxJob?.cancel()
-        _state.value = _state.value.copy(sfxPlaying = id)
+        sfxLocalMon = false
+        _state.value = _state.value.copy(sfxPlaying = id, sfxViaSpeaker = !com.taocrypt.micmask.inject.MicInjector.liveOn && speakerMode())
         sfxJob = viewModelScope.launch {
             val inj = com.taocrypt.micmask.inject.MicInjector
             if (!inj.liveOn && speakerMode()) {
                 // 外放模式：直接从扬声器放
                 val n = kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
                 if (n <= 0) { _state.value = _state.value.copy(sfxPlaying = null, toast = tr("播放失败")); return@launch }
-                if (!_state.value.sfxLoop) { kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100); if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null) }
+                awaitSfxEnd(id, false, n)
                 return@launch
             }
             if (!inj.liveOn) {
@@ -3136,17 +4166,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val n = kotlinx.coroutines.withContext(Dispatchers.IO) { inj.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
             if (n <= 0) { _state.value = _state.value.copy(sfxPlaying = null, toast = tr("播放失败")); return@launch }
             // 送音时同时外放：同一份素材在 App 里用媒体流（USAGE_MEDIA，音量跟随媒体音量、走当前输出）再放一份给自己听。
-            // 与注入路径无关（AudioPolicy 注入、进程内供音模块都一样）。耳返自 alpha.58 起只取人声、不含音效，
-            // 所以耳返开着也照常外放（alpha.4 修：以前耳返开时跳过，结果耳返和外放都听不到音效）。
+            // test20：变声中本机听音效统一走调音台：耳返开 = 注入进程调音台耳返总线（不再另外外放）；耳返关 + 送麦时外放 = 外放 × 调音台音效耳返增益
             val mon = if (SoundBoard.isFx(s)) _state.value.sfxMonFx else _state.value.sfxMonLocal
             val earMon = _state.value.liveMonitor; val injLive = inj.liveOn
+            val mixMon = com.taocrypt.micmask.inject.ConsoleMix.SfxMon.gain(_state.value.mix.toFloatArray())
+            sfxLocalMon = SfxMonitorRule.playLocal(mon, earMon, injLive) && injLive
             if (SfxMonitorRule.playLocal(mon, earMon, injLive))
-                kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, _state.value.sfxGain, _state.value.sfxLoop) }
-            L.i("送麦 ${s.name}：送麦时外放=${if (mon) "开" else "关"} 耳返=${if (earMon) "开" else "关"}（耳返不含音效）→ 本机听音效：${SfxMonitorRule.localPath(mon, earMon, injLive)}")
-            if (!_state.value.sfxLoop) {
-                kotlinx.coroutines.delay(n * 1000L / SoundBoard.SR + 100)
-                if (_state.value.sfxPlaying == id) _state.value = _state.value.copy(sfxPlaying = null)
-            }
+                kotlinx.coroutines.withContext(Dispatchers.IO) { SpeakerSfx.playSfx(s.file, SfxMonitorRule.localGain(_state.value.sfxGain, injLive, mixMon), _state.value.sfxLoop) }
+            L.i("送麦 ${s.name}：送麦时外放=${if (mon) "开" else "关"} 耳返=${if (earMon) "开" else "关"} 调音台音效耳返增益=${"%.2f".format(mixMon)} → 本机听音效：${SfxMonitorRule.localPath(mon, earMon, injLive)}")
+            awaitSfxEnd(id, true, n)
         }
     }
 
@@ -3164,7 +4192,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             L.i("UI 恢复悬浮窗")
         }
     }
-    fun refreshLiveFloat() { _state.value = _state.value.copy(liveFloat = LiveFloatService.running) }
+    fun refreshLiveFloat() {
+        // test12：kX 总开关打开时缺悬浮窗权限 → 从授权页回来就自动打开悬浮调音台
+        if (kmWaitPerm && kxStore.on && canFloat()) kxMixerFollow(true, ask = false)
+        else runCatching { ensureKxMixer("回到前台") }
+        if (cmWaitPerm && canFloat()) setConsoleFloat(true)
+        _state.value = _state.value.copy(liveFloat = LiveFloatService.running, kxMixer = KxMixerService.running)
+    }
 
     fun setLiveMonitor(on: Boolean) {
         _state.value = _state.value.copy(liveMonitor = on)
@@ -3176,19 +4210,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 耳返音量 0..1（默认 1 = 100%）：持久化在 monitor_vol；不属于任何「恢复默认」 */
     fun monVolume(): Float = prefs.getFloat("monitor_vol", 1f).coerceIn(0f, 1f)
-    private var monVolSentMs = 0L
-    /** 拖动中：保存并节流下发（约 100 ms 一次）；松手由 [commitMonVolume] 补发最终值 */
+    /** 拖动下发节流（约 100 ms 一次，a16fix 改用 [LatestThrottle]）；松手 [commitMonVolume] 无条件补发最终值 */
+    private val monVolSend = LatestThrottle<Float>(100L)
+    /** 拖动中：保存并节流下发；松手由 [commitMonVolume] 补发最终值 */
     fun setMonVolume(v: Float) {
         val x = v.coerceIn(0f, 1f)
         prefs.edit().putFloat("monitor_vol", x).apply()
         com.taocrypt.micmask.inject.MicInjector.monVol = x
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - monVolSentMs >= 100L) { monVolSentMs = now; com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(x) }
+        monVolSend.offer(x, android.os.SystemClock.elapsedRealtime())?.let { com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(it) }
     }
-    fun commitMonVolume() {
-        val x = monVolume()
-        monVolSentMs = android.os.SystemClock.elapsedRealtime()
-        com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(x)
+    /** 松手：最终值一定发出去（不受节流窗口影响），[v] 为 null 时取已保存的值 */
+    fun commitMonVolume(v: Float? = null) {
+        val x = (v ?: monVolume()).coerceIn(0f, 1f)
+        if (v != null) { prefs.edit().putFloat("monitor_vol", x).apply(); com.taocrypt.micmask.inject.MicInjector.monVol = x }
+        com.taocrypt.micmask.inject.MicInjector.setMonitorVolume(monVolSend.finish(x, android.os.SystemClock.elapsedRealtime()))
         L.i("UI 耳返音量=${Math.round(x * 100)}%")
     }
 
@@ -3336,6 +4371,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = st.copy(liveBenching = true, liveMsg = if (clear) tr("正在清除测速配置…") else if (CpuPin.mediaTek && aiSchedPr3()) tr("正在用内置人声测速，中断后 30 分钟内再点「性能测试」可接着测")
             else tr("正在用内置人声测速，中断后 30 分钟内再点「CPU／NEON 实验测速」可接着测"))
         syncTune()
+        val ticket = bench.begin()
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -3345,14 +4381,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             L.i("RVC-CAL UI voice=${st.liveVoice} clear=$clear $result")
             val summary = result.lineSequence().take(2).joinToString(" ")
-            val current = _state.value
-            if (current.liveVoice == st.liveVoice && !result.startsWith("失败")) {
-                val editor = ctx.getSharedPreferences("live", 0).edit()
-                if (clear) editor.remove("bench_${st.liveVoice}") else editor.putString("bench_${st.liveVoice}", summary)
-                editor.apply()
+            val fresh = bench.publish(ticket) {
+                val current = _state.value
+                if (current.liveVoice == st.liveVoice && !result.startsWith("失败")) {
+                    val editor = ctx.getSharedPreferences("live", 0).edit()
+                    if (clear) editor.remove("bench_${st.liveVoice}") else editor.putString("bench_${st.liveVoice}", summary)
+                    editor.apply()
+                }
+                _state.value = current.copy(liveBenching = false, liveMsg = summary, benchDialog = result,
+                    liveBench = if (current.liveVoice == st.liveVoice) summary else current.liveBench)
             }
-            _state.value = current.copy(liveBenching = false, liveMsg = summary, benchDialog = result,
-                liveBench = if (current.liveVoice == st.liveVoice) summary else current.liveBench)
+            if (!fresh) L.i("RVC-CAL UI 结果已过期（期间换了音色或开 / 停了变声），不写入")
+            if (bench.finish(ticket) && !fresh) _state.value = _state.value.copy(liveBenching = false)
         }
     }
 
@@ -3365,6 +4405,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (com.taocrypt.micmask.inject.MicInjector.liveOn || _state.value.liveBenching || threadTune.isActive) return
         if (!LiveRvc.modelPresent(ctx)) { _state.value = _state.value.copy(liveBench = tr("缺实时变声模型，先在模型页导入")); return }
         _state.value = _state.value.copy(liveBenching = true, liveMsg = tr("性能测试中，约 1–2 分钟…"))
+        val ticket = bench.begin()
         Thread {
             // 用「全自动」测：档位自动、声码器各方式都测，装了 NPU 组件就连 HuBERT 也试 NPU；测完把最快的配置存下来
             // 档位 / 声码器只对这次测速临时指定（liveBench 参数），不改全局 tune 参数
@@ -3373,21 +4414,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val r = raw.substringBefore('§')
             L.i("UI 性能测试结果：$raw")
             val voice = _state.value.liveVoice
-            if (!r.startsWith("失败")) ctx.getSharedPreferences("live", 0).edit().putString("bench_$voice", r).apply()
             val parts = raw.substringAfter('§', "").split(';').takeIf { it.size >= 2 && !r.startsWith("失败") }
-            if (parts == null) {
-                _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = if (r.startsWith("失败")) r else tr("性能测试完成"),
-                    benchDialog = if (r.startsWith("失败")) r else listOf(tr("性能测试完成"), r).joinToString("\n\n"))
-                return@Thread
-            }
-            val kind = parts[0]; val hub = parts[1]
+            val kind = parts?.get(0) ?: ""; val hub = parts?.get(1) ?: ""
             // phone15：NPU/NEON 是「试跑出错」才落到 ORT 时，不把 ORT 钉成设置，留「自动」（每次开变声重新测速选最快，出错的那次不影响下次）
-            val trialFailed = parts.getOrNull(2) == "fail" && kind == "ORT"
-            val v = when (kind) { "NEON" -> 2; "NPU" -> 3; else -> if (trialFailed) 0 else 1 }
-            if (trialFailed) L.w("UI 性能测试：拆分声码器试跑出错，声码器保持「自动」而不是钉成 ORT 整图")
-            prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1").apply()
-            setAiTune(tier = 0)
-            inj.tuneVoc = aiTuneVoc(); commitAiTune()
+            val trialFailed = parts?.getOrNull(2) == "fail" && kind == "ORT"
+            // #29：检查归属和写入在同一把锁里；期间换了音色 / 开停了变声就整份丢弃，不改新音色的设置
+            val fresh = bench.publish(ticket) {
+                if (!r.startsWith("失败")) ctx.getSharedPreferences("live", 0).edit().putString("bench_$voice", r).apply()
+                if (parts == null) {
+                    _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = if (r.startsWith("失败")) r else tr("性能测试完成"),
+                        benchDialog = if (r.startsWith("失败")) r else listOf(tr("性能测试完成"), r).joinToString("\n\n"))
+                } else {
+                    val v = when (kind) { "NEON" -> 2; "NPU" -> 3; else -> if (trialFailed) 0 else 1 }
+                    if (trialFailed) L.w("UI 性能测试：拆分声码器试跑出错，声码器保持「自动」而不是钉成 ORT 整图")
+                    prefs.edit().putString("ai_vocoder", when (v) { 2 -> "neon16"; 3 -> "npu"; 0 -> "auto"; else -> "ort" }).putBoolean("ai_hubert_npu", hub == "1").apply()
+                    setAiTune(tier = 0)
+                    inj.tuneVoc = aiTuneVoc(); commitAiTune()
+                }
+            }
+            if (!fresh) { benchStale(ticket, "主测速"); return@Thread }
+            if (parts == null) { bench.finish(ticket); return@Thread }
             val vocLabel = if (trialFailed) tr("自动（NPU 试跑出错，未固定为 ORT）") else kind
             val hubLabel = if (hub == "1") "NPU" else "CPU"
             // 线程寻优：在已选声码器下试几组「特征/合成」线程，取两段较慢者最小、其次总和最小的一组
@@ -3408,6 +4454,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", vocLabel, hubLabel, curF, curS)
                 L.i("UI 性能测试：$applied（无线程候选）")
                 _state.value = _state.value.copy(liveBenching = false, liveBench = r, liveMsg = applied, benchDialog = listOf(applied, r).joinToString("\n\n"))
+                bench.finish(ticket)
                 return@Thread
             }
             // 主测速完成：立刻弹结果，线程寻优在后台继续（以前要等最多 9 组线程都测完才弹，用户反馈「测完半天才弹」）
@@ -3440,16 +4487,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (RvcDefaultPin.benchBetter(cost, a + b, bestCost, pa + pb)) { best = Triple(f, s, a to b); bestCost = cost }
                 }
                 if (stopped || threadTune.shouldStop()) L.i("UI 性能测试：线程寻优被中断（开始变声或界面关闭），按已测的最快一组采用")
-                val nowF = _state.value.aiFeatTh; val nowS = _state.value.aiSynTh
-                if (BenchThreadTune.userChanged(curF, curS, nowF, nowS)) {
-                    // 寻优期间用户手动改了线程：尊重用户，不覆盖
-                    applied = tr("线程寻优期间你手动改了线程，保留你的设置 {0}/{1}", nowF, nowS)
-                } else {
-                    setAiTune(feat = best.first, syn = best.second)
-                    prefs.edit().putInt("ai_feat_th", best.first).putInt("ai_syn_th", best.second).apply()
-                    syncTune(); commitAiTune()
-                    applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", vocLabel, hubLabel, best.first, best.second)
+                val fresh2 = bench.publish(ticket) {
+                    val nowF = _state.value.aiFeatTh; val nowS = _state.value.aiSynTh
+                    if (BenchThreadTune.userChanged(curF, curS, nowF, nowS)) {
+                        // 寻优期间用户手动改了线程：尊重用户，不覆盖
+                        applied = tr("线程寻优期间你手动改了线程，保留你的设置 {0}/{1}", nowF, nowS)
+                    } else {
+                        setAiTune(feat = best.first, syn = best.second)
+                        prefs.edit().putInt("ai_feat_th", best.first).putInt("ai_syn_th", best.second).apply()
+                        syncTune(); commitAiTune()
+                        applied = tr("已自动采用：档位自动 · 声码器 {0} · HuBERT {1} · 线程 {2}/{3}", vocLabel, hubLabel, best.first, best.second)
+                    }
                 }
+                if (!fresh2) applied = tr("线程寻优期间换了音色或开 / 停了变声，结果没有采用")
                 L.i("UI 性能测试：$applied")
             } catch (t: Throwable) {
                 L.w("UI 性能测试：线程寻优出错：${t.message}")
@@ -3465,11 +4515,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = cur.copy(benchTuning = false, liveMsg = if (pending) cur.liveMsg else applied,
                 benchDialog = if (dialogOpen) listOf(applied, r).joinToString("\n\n") else cur.benchDialog,
                 toast = if (dialogOpen) cur.toast else done)
+            bench.finish(ticket)
             if (pending) viewModelScope.launch(Dispatchers.Main) {
                 // 寻优中点过「开始」：现在补上（期间已经由别的入口开始了就不再切换，免得变成「停止」）
                 if (!_state.value.liveOn && !com.taocrypt.micmask.inject.MicInjector.liveOn) { L.i("UI 线程寻优已结束，补上刚才的「开始变声」"); toggleLive() }
             }
         }.start()
+    }
+
+    /** 测速结果过期（期间换了音色或开 / 停了变声）：丢弃，只清自己的忙态 */
+    private fun benchStale(ticket: BenchOwnership.Ticket, stage: String) {
+        L.i("UI 性能测试：$stage 结果已过期（期间换了音色或开 / 停了变声），丢弃")
+        if (bench.finish(ticket)) _state.value = _state.value.copy(liveBenching = false, benchTuning = false)
     }
 
     // ---------------------------------------------------------------- v2 模型仓库 / 音色管理
@@ -3985,9 +5042,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshVoices() {
         if (!voiceSwitching) vcfgEnsure()
         val v = ModelStore.currentVoice(ctx) ?: ""
-        _state.value = _state.value.copy(liveVoices = orderVoices(ModelStore.voices(ctx)), voicePins = voicePins(), packsOff = packsOff(), liveVoice = v,
-            voiceCfgs = if (vcfgEnabled()) prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet() else emptySet(), voiceCfgOn = vcfgEnabled(),
-            liveBench = ctx.getSharedPreferences("live", 0).getString("bench_$v", "") ?: "")
+        val cfgs = if (vcfgEnabled()) prefs.all.keys.mapNotNull { VoiceCfg.voiceOfKey(it) }.toSet() else emptySet()
+        bench.locked {
+            // 音色在别处被换掉（传音远程切换等）：和界面状态一起换代，迟到的测速结果不会记到新音色上
+            if (v != _state.value.liveVoice) bench.selectionChanged()
+            _state.value = _state.value.copy(liveVoices = orderVoices(ModelStore.voices(ctx)), voicePins = voicePins(), packsOff = packsOff(), liveVoice = v,
+                voiceCfgs = cfgs, voiceCfgOn = vcfgEnabled(),
+                liveBench = ctx.getSharedPreferences("live", 0).getString("bench_$v", "") ?: "")
+        }
         // 协议修订 2（E8）：音色变了推给允许远程切换的已连接设备（当前音色没变不重复推）
         com.taocrypt.micmask.link.LinkHub.onLocalVoiceChanged()
     }
@@ -3997,6 +5059,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.liveBenching || voiceSwitching) return
         if (v == _state.value.liveVoice) return
         if (threadTune.isActive) { _state.value = _state.value.copy(toast = tr("正在后台试线程（性能测试），完成后再换音色")); return }
+        bench.selectionChanged()   // 换音色：还没回来的测速 / 校准结果作废
         val inj = com.taocrypt.micmask.inject.MicInjector
         val hot = inj.liveOn && _state.value.liveAi
         val old = _state.value.liveVoice
@@ -4159,7 +5222,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun latencyCheck(): Pair<LatencySnapshot, LatencyReport> {
         val bench = _state.value.liveBench
         val backend = Regex("NPU|NEON|ORT|兼容模式").findAll(bench).map { it.value }.distinct().joinToString("+")
-        return LatencyProbe.run(ctx, _state.value.aiTier, backend)
+        // 延迟高反馈 12-21：声码器设为 NPU 却退到了 NEON / ORT（档位说明带标记）→ 自检第一条建议改声码器设置，不劝换手机
+        val npuVocFailed = LatencyAdvisor.npuVocMissing(aiVocoder(), com.taocrypt.micmask.inject.MicInjector.liveOn, bench)
+        return LatencyProbe.run(ctx, _state.value.aiTier, backend, npuVocFailed)
     }
 
     /** dl-net-hint：下载失败像网络问题时，在错误文案后加一句（并弹一次网络说明，同一次下载只弹一次） */
@@ -4939,12 +6004,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fun nameOf(u: Uri) = (runCatching { AudioIo.displayName(ctx, u) }.getOrNull() ?: u.lastPathSegment ?: "").lowercase()
         val names = uris.associateWith { nameOf(it) }
         fun ext(u: Uri) = names[u]!!.substringAfterLast('.', "").substringBefore('?')
-        val mim3 = uris.filter { ext(it) == "mim3" || SoundBoard.isMim3(ctx, it) }
-        val models = (uris - mim3.toSet()).filter { ext(it) in SHARE_MODEL_EXT }
-        val audio = (uris - mim3.toSet() - models.toSet()).filter { u ->
+        // test12：预设包 → 导入预设（test13 起 .mvscp，旧 .mkx 照认）；.mkxs → 皮肤；.kx / .kxrack → kX 机架
+        val mkx = uris.filter { PresetMkx.isPackageExt(ext(it)) }
+        val skins = uris.filter { ext(it) == "mkxs" }
+        val racks = uris.filter { ext(it) == "kx" || ext(it) == "kxrack" }
+        // test19：.mmcs = 调音台皮肤（.mkxs 仍是 kX 皮肤）
+        val cskins = uris.filter { ext(it) == "mmcs" }
+        val own = (mkx + skins + racks + cskins).toSet()
+        mkx.forEach { importPresetFromUri(it) }; skins.forEach { importSkin(it) }; racks.forEach { importKx(it) }
+        cskins.forEach { u -> ConsoleSkins.import(ctx, u, names[u]) { err -> _state.value = _state.value.copy(toast = if (err == null) tr("皮肤已导入并启用") else tr("导入皮肤失败：{0}", err)) } }
+        if (own.size == uris.size) return null
+        val mim3 = (uris - own).filter { ext(it) == "mim3" || SoundBoard.isMim3(ctx, it) }
+        val models = (uris - own - mim3.toSet()).filter { ext(it) in SHARE_MODEL_EXT }
+        val audio = (uris - own - mim3.toSet() - models.toSet()).filter { u ->
             ext(u) in SHARE_AUDIO_EXT || (ext(u) !in SHARE_KNOWN_OTHER && runCatching { ctx.contentResolver.getType(u) }.getOrNull()?.startsWith("audio/") == true)
         }
-        val unknown = uris - mim3.toSet() - models.toSet() - audio.toSet()
+        val unknown = uris - own - mim3.toSet() - models.toSet() - audio.toSet()
         L.i("分享导入：音效包 ${mim3.size} 个，模型 ${models.size} 个，音频 ${audio.size} 个，无法识别 ${unknown.size} 个（${names.values.joinToString().take(200)}）")
         if (unknown.isNotEmpty()) toast(tr("无法识别：{0}。支持 .mim3 音效包、模型文件（zip / pth / onnx / index）和常见音频（mp3 / wav / m4a / ogg / flac 等）",
             unknown.joinToString("、") { names[it]!!.ifEmpty { it.lastPathSegment ?: "?" } }.take(120)))
@@ -5534,6 +6609,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         if (current === this) current = null
         stopVoicePreview()
+        AccPreview.unload()
+        bench.sessionChanged()
         threadTune.cancel()
         super.onCleared()
         recorder.release()

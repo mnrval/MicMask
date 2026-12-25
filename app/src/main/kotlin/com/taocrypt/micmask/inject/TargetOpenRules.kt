@@ -5,6 +5,12 @@ package com.taocrypt.micmask.inject
  * 日志文字由 InjectorService 拼，这里只管判定和数字。
  */
 object TargetOpenRules {
+    /** Hidden UIDs retain the old compatibility fallback; known system clients are not app targets. */
+    fun countRecording(uid: Int, all: Boolean, targets: IntArray, caller: Int, self: Int,
+                       recorder: Int, telephony: Boolean): Boolean =
+        uid != self && uid != recorder && !(uid == caller && uid >= 0) && !telephony &&
+            (uid < 0 || (uid >= 10000 && (all || uid in targets)))
+
     // ---- A1：目标开麦即被静音 → 立即走静音处理，不等每秒计数满 2 s
     /** 目标开麦（录音数 0 → ≥1）后这段时间内本机录音被系统静音，算「开麦即被静音」 */
     const val SIL_FAST_WINDOW_MS = 2000L

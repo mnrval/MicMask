@@ -28,7 +28,6 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import com.taocrypt.micmask.inject.MicInjector
@@ -122,16 +121,17 @@ class LiveFloatService : Service() {
     private var searchEdit: EditText? = null
     private var searchClear: TextView? = null
     private var searchFocused = false
-    /** v2 3C deck：进度（wall-clock 估算——引擎无 progress 回调）+ 全局音量 + LOOP */
-    private lateinit var deckPct: TextView
+    /** deck：真实进度（上游 alpha.18 sfxProgress/sfxSeekTo——sample 位置）+ 可拖动 seek + 全局音量 + LOOP */
+    private lateinit var deckTime: TextView
     private lateinit var deckLoop: TextView
-    private lateinit var deckProgress: ProgressBar
+    private lateinit var deckProgress: SeekBar
     private lateinit var deckVol: SeekBar
     private lateinit var deckVolPct: TextView
     private var volDragging = false
+    private var seekDragging = false
     private var sfxStartMs = 0L
     private var lastDeckId = ""
-    /** Penjadwalan deckTick sendiri — Handler.hasCallbacks baru publik di API 29而 minSdk 26（feedback maintainer di PR #28） */
+    /** deckTick 的排程标记（Handler.hasCallbacks 需要 API 29，minSdk 26——按维护者 PR #28 反馈改用自有 flag） */
     private var deckTickScheduled = false
 
     /** v2 3C：搜索 debounce ~150ms（纯内存 contains，无 IO；重建只动网格与 chip，搜索框本体不重建 → 焦点/IME 不断） */
@@ -141,7 +141,7 @@ class LiveFloatService : Service() {
         searchClear?.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
-    /** v2 3C：deck 进度节流 250ms——仅 sfxPlaying && expanded 时走表；LOOP 时取模回绕 */
+    /** deck 进度节流 250ms：优先真实位置（上游 sfxProgress——注入/外放双路径都覆盖）；不可用时回退 wall-clock 估算；拖动 seek 中不刷新 */
     private val deckTick = object : Runnable {
         override fun run() {
             deckTickScheduled = false
@@ -149,22 +149,32 @@ class LiveFloatService : Service() {
             val playing = st?.sfxPlaying
             if (playing == null || !expanded) { stopDeckTick(); return }
             val s = st.sounds.firstOrNull { it.id == playing }
-            if (s != null && s.durMs > 0) {
-                val el = SystemClock.uptimeMillis() - sfxStartMs
-                val frac = if (st.sfxLoop) (el % s.durMs).toDouble() / s.durMs else (el.toDouble() / s.durMs).coerceAtMost(1.0)
-                if (::deckProgress.isInitialized) deckProgress.progress = (frac * 1000).toInt().coerceIn(0, 1000)
-                if (::deckPct.isInitialized) deckPct.text = "${(frac * 100).toInt()}%"
+            if (s != null && !seekDragging) {
+                val r = vm()?.sfxProgress()
+                if (r != null && r[1] > 0) {
+                    if (::deckProgress.isInitialized) { deckProgress.max = r[1]; deckProgress.progress = r[0].coerceIn(0, r[1]) }
+                    if (::deckTime.isInitialized) deckTime.text = "${mmss(r[0])} / ${mmss(r[1])}"
+                } else if (s.durMs > 0) {
+                    val el = SystemClock.uptimeMillis() - sfxStartMs
+                    val frac = if (st.sfxLoop) (el % s.durMs).toDouble() / s.durMs else (el.toDouble() / s.durMs).coerceAtMost(1.0)
+                    val total = (s.durMs * SoundBoard.SR / 1000).coerceAtLeast(1)
+                    val pos = (frac * total).toInt().coerceIn(0, total)
+                    if (::deckProgress.isInitialized) { deckProgress.max = total; deckProgress.progress = pos }
+                    if (::deckTime.isInitialized) deckTime.text = "${mmss(pos)} / ${mmss(total)}"
+                }
             }
             deckTickScheduled = true
             h.postDelayed(this, 250)
         }
     }
+    /** 采样点 → m:ss（与上游一致：48k 单声道 PCM） */
+    private fun mmss(samples: Int): String { val sec = samples / SoundBoard.SR; return "%d:%02d".format(sec / 60, sec % 60) }
     private fun startDeckTick() { if (!deckTickScheduled) { deckTickScheduled = true; h.postDelayed(deckTick, 250) } }
     private fun stopDeckTick() {
         deckTickScheduled = false
         h.removeCallbacks(deckTick)
-        if (::deckProgress.isInitialized) deckProgress.progress = 0
-        if (::deckPct.isInitialized) deckPct.text = "—"
+        if (::deckProgress.isInitialized) { deckProgress.max = 1000; deckProgress.progress = 0 }
+        if (::deckTime.isInitialized) deckTime.text = "—"
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -370,8 +380,8 @@ class LiveFloatService : Service() {
                 paintSfx(cur); updateDeck(cur)
             }
         }
-        // v2 3C：进度百分比（monospace，数字宽度恒定不抖）
-        deckPct = TextView(this).apply {
+        // deck 时间读数（monospace，数字宽度恒定不抖）：m:ss / m:ss
+        deckTime = TextView(this).apply {
             setTextColor(V2_SUB); textSize = 10f * ps; typeface = Typeface.MONOSPACE; includeFontPadding = false
             gravity = Gravity.END; text = "—"; setPadding(sdp(4), 0, sdp(2), 0)
         }
@@ -386,11 +396,24 @@ class LiveFloatService : Service() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sdp(6) }
             setOnClickListener { cancelHide(); toggleLoop() }
         }
-        // v2 3C：进度条（thin，绿色 progress tint；数值由 deckTick 250ms 节流写入）
-        deckProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+        // deck 进度条（上游 alpha.18 机制）：可拖动 seek（sfxSeekTo），250ms 节流刷新，拖动中不刷
+        deckProgress = SeekBar(this).apply {
             max = 1000; progress = 0
-            setProgressTintList(android.content.res.ColorStateList.valueOf(V2_ACCENT))
-            layoutParams = LinearLayout.LayoutParams(0, sdp(5), 1f).apply { marginEnd = sdp(2) }
+            progressTintList = android.content.res.ColorStateList.valueOf(V2_ACCENT)
+            thumbTintList = android.content.res.ColorStateList.valueOf(V2_ACCENT)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x55FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = sdp(2) }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) {
+                    if (fromUser && ::deckTime.isInitialized && sb.max > 0) deckTime.text = "${mmss(v)} / ${mmss(sb.max)}"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) { seekDragging = true; cancelHide() }
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    seekDragging = false
+                    if (sb.max > 1) vm()?.sfxSeekTo(sb.progress.toFloat() / sb.max)
+                    scheduleHide()
+                }
+            })
         }
         // v2 3C：全局音量 SeekBar（0–150% ↔ setSfxGain 真实 API；拖动中不写 state，松手才提交，避免每像素 flood prefs）
         deckVol = SeekBar(this).apply {
@@ -423,7 +446,7 @@ class LiveFloatService : Service() {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false
                 setPadding(0, sdp(4), 0, 0)
                 addView(deckProgress)
-                addView(deckPct)
+                addView(deckTime)
             })
             addView(LinearLayout(this@LiveFloatService).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false
@@ -448,19 +471,10 @@ class LiveFloatService : Service() {
         }
         attachDrag(ball)
         wm.addView(root, lp)
+        // OverlayShy（上游 3.0）：App 内全屏编辑页打开时暂时隐藏悬浮窗（不可触摸、位置不丢），关闭后原样恢复
+        OverlayShy.listen(shyL); OverlayShy.apply(wm, root, lp)
         peeked = false
-        root?.post {
-            // v2：未手动设过高度时，内容超过屏幕 78% 就封顶（网格走 bodyScroll 内滚，窗口不会伸出屏幕外）
-            if (Prefs.main(applicationContext).getInt("lf_panel_h", 0) <= 0) {
-                val maxH = (screen().second * 0.78f).toInt()
-                if (maxH > 0 && panel.height >= maxH) {
-                    val l = panel.layoutParams as LinearLayout.LayoutParams
-                    l.height = maxH; panel.layoutParams = l
-                    bodyScroll?.layoutParams = scrollLp(maxH)
-                }
-            }
-            place(false)
-        }
+        root?.post { capAutoHeight() }
         tick(); scheduleHide()
     }
 
@@ -487,6 +501,22 @@ class LiveFloatService : Service() {
     private fun panelW() = Prefs.main(applicationContext).getInt("lf_panel_w", 300).let { minOf(dp(it), screen().first - dp(8)) }
     private fun panelH() = Prefs.main(applicationContext).getInt("lf_panel_h", 0).let { if (it <= 0) ViewGroup.LayoutParams.WRAP_CONTENT else minOf(dp(it), screen().second - dp(80)) }
     private fun scrollLp(ph: Int) = if (ph == ViewGroup.LayoutParams.WRAP_CONTENT) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(-1, 0, 1f)
+
+    /**
+     * #28 / @mnrval + 上游 3.0：没手动调过高度（随内容）时，内容高过屏幕 78% 就封顶，超出部分在面板里滚动。
+     * 先放回 WRAP_CONTENT 再量——内容变少、横屏转回竖屏后不会卡在上次封顶的高度；展开时与旋转后各检查一次。
+     */
+    private fun capAutoHeight() {
+        if (!::panel.isInitialized || Prefs.main(applicationContext).getInt("lf_panel_h", 0) > 0) return
+        val l = panel.layoutParams as? LinearLayout.LayoutParams ?: return
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        if (l.height != wrap) { l.height = wrap; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(wrap) }
+        panel.post {
+            val maxH = (screen().second * 0.78f).toInt()
+            if (maxH > 0 && panel.height > maxH) { l.height = maxH; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(maxH) }
+            place(false)
+        }
+    }
 
     private var scaleToast: android.widget.Toast? = null
     /** 内容缩放：文字/按钮整体变大变小（0.7–1.5），写配置后自动重建并保持展开 */
@@ -690,7 +720,7 @@ class LiveFloatService : Service() {
         panel.visibility = if (on) View.VISIBLE else View.GONE
         panel.alpha = 0f; if (on) panel.animate().alpha(1f).setDuration(160).start()
         refresh(true)
-        root?.post { place(false) }
+        root?.post { if (on) capAutoHeight(); place(false) }
         scheduleHide()
     }
 
@@ -722,17 +752,7 @@ class LiveFloatService : Service() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        root?.post {
-            // v2 3C：旋转后重新应用高度封顶（用户未手动设高时），再重新贴边定位
-            if (Prefs.main(applicationContext).getInt("lf_panel_h", 0) <= 0 && panel.height > 0) {
-                val maxH = (screen().second * 0.78f).toInt()
-                if (maxH > 0 && panel.height > maxH) {
-                    val l = panel.layoutParams as LinearLayout.LayoutParams
-                    l.height = maxH; panel.layoutParams = l; bodyScroll?.layoutParams = scrollLp(maxH)
-                }
-            }
-            place(false)
-        }
+        root?.post { capAutoHeight(); place(false) }
     }
 
     // AI 变声时快速轮询输出状态，给色环上色
@@ -776,17 +796,19 @@ class LiveFloatService : Service() {
         // 性能：每秒一次
         val now = System.currentTimeMillis()
         if (force || now - lastStatT >= 900) { lastStatT = now; stat.text = statText() }
-        // 模式按钮：v2 — 只在模式相关状态变化时重建（1 秒遥测 tick 不再每秒 removeAllViews，避免扰动网格父容器布局）
-        val mkey = "$mode|$on|$speaker|${st?.liveMonitor}|${st?.liveAec}|${if (on && MicInjector.liveOn) MicInjector.micMuted else false}|${st?.aiPostFx}|${runCatching { MicInjector.shizukuGranted() }.getOrDefault(false)}"
+        // 模式按钮：只在模式相关状态变化时重建（#28 / @mnrval；key 公式取上游 3.0 更稳健版：含 vm 实例、st 非空与语言）
         recRow.visibility = if (speaker) View.VISIBLE else View.GONE
-        if (force || mkey != lastModeKey) {
-            lastModeKey = mkey
+        if (speaker) paintRec(st)
+        val modeKey = "$mode|$on|$speaker|${System.identityHashCode(vm)}|${st != null}|${st?.liveMonitor}|${st?.liveAec}|" +
+            "${on && MicInjector.liveOn}|${on && MicInjector.liveOn && MicInjector.micMuted}|${st?.aiPostFx}|" +
+            "${runCatching { MicInjector.shizukuGranted() }.getOrDefault(false)}|${tr("耳返")}"
+        if (force || modeKey != lastModeKey) {
+            lastModeKey = modeKey
             modeRow.removeAllViews()
             if (speaker) {
                 MODES.take(2).forEachIndexed { i, n ->
                     modeRow.addView(chip(n, if (mode == i) ACCENT else 0x33FFFFFF, R1) { if (vm == null) openApp() else vm.pickMode(i) })
                 }
-                paintRec(st)
             } else MODES.forEachIndexed { i, n ->
                 // 声卡依赖 Shizuku 注入：未授权（外放模式）时不显示
                 if (i == 2 && !runCatching { com.taocrypt.micmask.inject.MicInjector.shizukuGranted() }.getOrDefault(false)) return@forEachIndexed
@@ -1204,7 +1226,10 @@ class LiveFloatService : Service() {
         return segs.joinToString("  ") { seg -> seg.replace(' ', '\u00A0').toList().joinToString("\u2060") }
     }
 
+    private val shyL: () -> Unit = { if (root != null) OverlayShy.apply(wm, root, lp) }
+
     private fun remove() {
+        OverlayShy.unlisten(shyL)
         h.removeCallbacksAndMessages(null)
         // v2 3C：先置空搜索引用（窗口移除过程中触发的 focus listener 会安全 no-op），再移除窗口
         searchEdit = null; searchClear = null; searchFocused = false

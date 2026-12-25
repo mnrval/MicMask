@@ -98,14 +98,19 @@ object AboutLinks {
     const val DONATE_PLAN = "5a2e6d94e42011f18ad35254001e7c00"
     const val DONATE = "https://afdian.com/order/create?plan_id=$DONATE_PLAN&product_type=0"
     const val DONATE_HOME = "https://afdian.com/a/taocrypt"
-    /** 赞赏墙名单（GitHub Action 定时从爱发电生成），按顺序尝试。 */
+    /** 赞赏墙名单（GitHub Action 定时从爱发电生成，只有赞助者），按顺序尝试。 */
     val SPONSORS = listOf(
         "https://raw.githubusercontent.com/Taocrypt/MicMask/main/sponsors/sponsors.json",
         "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/sponsors.json",
     )
+    /** 赞赏墙快照（GitHub Action 每天北京 08:05 从后台拉一次，含贡献者和档位）：后台连不上时先用它，按顺序尝试。 */
+    val SPONSOR_SNAPSHOT = listOf(
+        "https://raw.githubusercontent.com/Taocrypt/MicMask/main/sponsors/wall.json",
+        "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/wall.json",
+    )
 
     /**
-     * 参考项目按功能分组（用户 12-15 16:33 定序）：实时变声 → 声纹变声 → 文字转语音 → 音高提取与人声处理 →
+     * 参考项目按功能分组（用户 12-15 16:33 定序）：实时变声 → 虚拟声卡（test4 新增）→ 声纹变声 → 文字转语音 → 音高提取与人声处理 →
      * 推理运行时 → 系统权限与注入 → 界面组件；组内顺序同样按用户给定。关于页摘要、参考项目页共用；README 致谢列表同分组同序。
      */
     val REF_GROUPS get() = listOf(
@@ -114,6 +119,17 @@ object AboutLinks {
             Triple("atri-vc", tr("本项目的起点，实时 RVC 安卓实现"), "https://github.com/spider996/atri-vc"),
             Triple("mobile-rvc", tr("手机端实时变声参考（状态行、分享导入、文件变声分段等思路）；原生 NEON fp16 声码器内核移植自此项目（MIT）"), "https://github.com/nasuiyile/mobile-rvc"),
             Triple("RVC-Android", tr("安卓端 RVC 推理方案参考（性能优化思路）"), "https://github.com/ouor/RVC-Android"),
+        ),
+        // test4：新增「虚拟声卡」分组（GTCRN 仍在「音高提取与人声处理」）
+        tr("虚拟声卡") to listOf(
+            Triple("MicUp", tr("重模块超时自动旁路等思路参考（papergray，MIT），代码自写"), "https://github.com/papergray/MicUp"),
+            Triple("RNNoise", tr("声卡「清理」卡的降噪与语音判定（Xiph.Org，BSD-3-Clause），随 APK 附带"), "https://github.com/xiph/rnnoise"),
+            Triple("Quve", tr("声卡调音台「伴奏 → 抓取播放」的 Quve 方式：只回环的 AudioPolicy、排除用途写法的混音规则与 sink 回退改编自此项目（nanbeimerco，GPL-3.0），保留其版权声明"), "https://github.com/nanbeimerco/Quve"),
+            Triple("scrcpy", tr("伴奏抓取 scrcpy 方式：回环并外放的播放音频源思路参考（Genymobile，Apache-2.0），代码自写"), "https://github.com/Genymobile/scrcpy"),
+            Triple("ViPER4Shizuku", tr("伴奏抓取自建录音 sink 时归属 shell 包的做法参考（TheIceJi，GPL-3.0）"), "https://github.com/Jirayu-ninl/ViPER4Shizuku"),
+            Triple("kX Project", tr("声卡「kX 机架」：FX8010 指令语义与 LOG/EXP 算法依据其头文件与文档，插件微码表抽取自其插件源码并保留各插件版权行（Eugene Gavrilov 等，GPL-2.0 或更高，以 GPL-3.0 随附）；解释器代码自写"), "https://github.com/kxproject/kx-audio-driver"),
+            Triple("libjamesdsp", tr("声卡「高级」卡的 JamesDSP 音效引擎（james34602，GPL-2.0，按「任一版本」以 GPL-3.0 随附），单独原生库，按需加载"), "https://github.com/james34602/JamesDSPManager"),
+            Triple("RootlessJamesDSP", tr("JamesDSP 原生封装接口与预设导入格式参考（ThePBone，GPL-3.0），代码自写"), "https://github.com/ThePBone/RootlessJamesDSP"),
         ),
         tr("声纹变声") to listOf(
             Triple("MeanVC2", tr("实验性的声纹变声引擎：零样本流式音色转换（ASLP-lab，代码与权重 Apache-2.0），模型按需下载"), "https://github.com/ASLP-lab/MeanVC2"),
@@ -130,6 +146,8 @@ object AboutLinks {
         tr("音高提取与人声处理") to listOf(
             Triple("FCPE", tr("可选的快速音高提取模型（MIT），由 MicMask 转成 ONNX 并量化，按需下载"), "https://github.com/CNChTu/FCPE"),
             Triple("Alkove", tr("可选的声纹聚焦（端侧目标人声提取，Apache-2.0），原生库随 APK，模型按需下载"), "https://github.com/alkove-ai/alkove"),
+            Triple("GTCRN", tr("AI 变声「输入降噪」默认用的超轻量流式降噪模型（Rong Xiaobin，MIT），随 APK 附带"), "https://github.com/Xiaobin-Rong/gtcrn"),
+            Triple("android-realtime-voice-isolation", tr("GTCRN 在安卓上逐帧流式调用的做法参考（André Naumann，MIT），代码自写"), "https://github.com/sk2andy/android-realtime-voice-isolation"),
         ),
         tr("推理运行时") to listOf(
             Triple("LiteRT", tr("Google 端侧推理引擎（Apache-2.0），天玑 NPU 声码器（测试中）经它调用联发科 NPU"), "https://github.com/google-ai-edge/LiteRT"),

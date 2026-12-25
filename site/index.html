@@ -569,6 +569,7 @@ a.qq:hover { text-decoration: underline; }
 .dm-chip .l2 { max-width: 15em; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; color: var(--text-2); font-size: 12px; }
 .dm-chip { padding-top: 4px; padding-bottom: 4px; }
 .dm-sum { color: var(--text-2); font-size: 14px; margin: 0 0 12px; }
+.dm-asof { color: var(--text-3); font-size: 13px; margin: -6px 0 12px; }
 .dm-all { margin-top: 14px; }
 .dm-all summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
 .dm-all .x-sponsors { margin-top: 12px; }
@@ -1291,14 +1292,14 @@ html[data-platform="win"] .not-win { display: none !important; }
           toc: "目录", tocAria: "手册目录", more: "展开全文", less: "收起", shotAlt: "MicMask 截图 {0}",
           noSpon: "还没有赞助者。", first: "成为第一位赞助者", sponFail: "赞助名单暂时无法加载，请稍后再试。",
           anon: "匿名赞助者", expired: "已过期", langAria: "语言 / Language",
-          relFail: "更新日志暂时无法加载，可以到 GitHub 查看。", pre: "测试版", chStable: "正式版", chPre: "测试版", spSum: "{0} 位赞助者 · 累计 {1}，谢谢你们！", spAll: "全部赞助者（当前 {0} 位 · 历史 {1} 位）", noCur: "暂时没有在期的赞助", commits: "提交 {0} 次", ctTag: "贡献者", ctSum: "{0} 位贡献者，谢谢你们！",
+          relFail: "更新日志暂时无法加载，可以到 GitHub 查看。", pre: "测试版", chStable: "正式版", chPre: "测试版", spSum: "{0} 位赞助者 · 累计 {1}，谢谢你们！", spAll: "全部赞助者（当前 {0} 位 · 历史 {1} 位）", noCur: "暂时没有在期的赞助", commits: "提交 {0} 次", ctTag: "贡献者", ctSum: "{0} 位贡献者，谢谢你们！", asOf: "数据更新于 {0}",
           dlProbe: "正在测速，挑最快的下载线路…", dlGo: "开始下载 {0}", dlFail: "直链暂时连不上，已打开 GitHub 发布页。",
           dkFail: "暂时读不到电脑版版本信息，点按钮会打开 GitHub 发布页（标签 win-v 开头）。", dkNone: "电脑版还没有发布。", dkNoSha: "这一版没有提供校验值。" },
     en: { manualFail: 'Couldn’t load the manual. You can <a class="link" href="{0}" target="_blank" rel="noopener">read it on GitHub</a> instead.',
           toc: "Contents", tocAria: "Manual contents", more: "Show full manual", less: "Show less", shotAlt: "MicMask screenshot {0}",
           noSpon: "No sponsors yet.", first: "Be the first sponsor", sponFail: "Couldn’t load the sponsor list. Please try again later.",
           anon: "Anonymous sponsor", expired: "Expired", langAria: "Language / 语言",
-          relFail: "Couldn’t load the changelog. You can read it on GitHub.", pre: "Pre-release", chStable: "stable", chPre: "pre-release", spSum: "{0} sponsors · {1} in total. Thank you!", spAll: "All sponsors ({0} current · {1} past)", noCur: "No active sponsorships right now", commits: "{0} commits", ctTag: "Contributor", ctSum: "{0} contributors, thank you!",
+          relFail: "Couldn’t load the changelog. You can read it on GitHub.", pre: "Pre-release", chStable: "stable", chPre: "pre-release", spSum: "{0} sponsors · {1} in total. Thank you!", spAll: "All sponsors ({0} current · {1} past)", noCur: "No active sponsorships right now", commits: "{0} commits", ctTag: "Contributor", ctSum: "{0} contributors, thank you!", asOf: "Data updated {0}",
           dlProbe: "Testing mirrors to pick the fastest download…", dlGo: "Downloading via {0}", dlFail: "Direct download is unreachable right now, so we opened the GitHub release page.",
           dkFail: "Couldn’t load the Windows version info. The buttons open the GitHub releases page (tags starting with win-v).", dkNone: "MicMask for Windows hasn’t been released yet.", dkNoSha: "No checksums were published for this version." }
   };
@@ -1819,6 +1820,13 @@ html[data-platform="win"] .not-win { display: none !important; }
           sum.className = "dm-sum";
           sum.textContent = T("spSum", num(d.count) || sp.length).replace("{1}", money(total));
           dmBox.appendChild(sum);
+          if (sponAsOf > 0) {
+            var ao = document.createElement("p");
+            ao.className = "dm-asof";
+            var dt = new Date(sponAsOf * 1000), p2 = function (n) { return ("0" + n).slice(-2); };
+            ao.textContent = T("asOf", dt.getFullYear() + "-" + p2(dt.getMonth() + 1) + "-" + p2(dt.getDate()) + " " + p2(dt.getHours()) + ":" + p2(dt.getMinutes()));
+            dmBox.appendChild(ao);
+          }
           if (cur.length) renderDanmaku(cur.slice().sort(function (a, b) { return b.last - a.last; }), dmBox);
           else { var nc = document.createElement("p"); nc.className = "x-status"; nc.textContent = T("noCur"); dmBox.appendChild(nc); }
           // 完整名单折叠：在期的在前，过期的在后，各自按金额从高到低
@@ -1892,15 +1900,61 @@ html[data-platform="win"] .not-win { display: none !important; }
           setTimeout(function () { box.remove(); }, (end + 0.5) * 1000);
         }
         var sponState = null; // null=加载中, false=失败, 对象=数据
+        var sponAsOf = 0;     // 名单不是后台实时数据时对应的时间（Unix 秒），0 = 实时，不显示
         function sponFailed() { sponState = false; plansEl.remove(); emptySponsors(T("sponFail")); }
         window.MMI18N.onChange(function () {
           if (sponState === false) emptySponsors(T("sponFail"));
           else if (sponState) { renderSponsors(sponState); renderContrib(sponState); }
         });
-        try {
-          fetch("https://beacon.0666555.xyz/v1/micmask/sponsors", { cache: "no-cache" })
+        // 12-24：后台 Cloudflare 额度用完时赞赏墙会空。取数顺序（与 App 一致）：后台（实时）→ GitHub 快照 sponsors/wall.json
+        // （每天北京 08:05 从后台拉一次，含贡献者和档位）→ 旧的爱发电名单 sponsors.json → 本浏览器上次成功的名单。
+        // 快照在浏览器里运行时读（不在构建时打进页面）：机器人用 GITHUB_TOKEN 提交不会触发 pages 重新部署，构建时打进去的会一直是旧的。
+        var SNAP_RAW = "https://raw.githubusercontent.com/Taocrypt/MicMask/main/sponsors/";
+        var SNAP_CDN = "https://cdn.jsdelivr.net/gh/Taocrypt/MicMask@main/sponsors/";
+        var SNAP_MIRRORS = ["https://gh-proxy.com", "https://fastgit.cc", "https://ghfile.geekertao.top", "https://tvv.tw", "https://git.yylx.win"];
+        var WALL_KEY = "mm_wall_v1";
+        function getWall(u, ms) {
+          var ctl = window.AbortController ? new AbortController() : null;
+          var tm = setTimeout(function () { if (ctl) ctl.abort(); }, ms);
+          return fetch(u, { cache: "no-cache", signal: ctl ? ctl.signal : undefined })
             .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-            .then(function (d) { sponState = d || {}; renderSponsors(sponState); renderContrib(sponState); flyOnce(sponState); })
+            .then(function (d) { clearTimeout(tm); if (!d || typeof d !== "object" || !Array.isArray(d.sponsors)) throw new Error("bad"); return d; },
+                  function (e) { clearTimeout(tm); throw e; });
+        }
+        function wallStamp(d) { var v = num(d && (d.generated || d.updated)); return v > 1e11 ? Math.floor(v / 1000) : v; }
+        // raw 直连拿到就直接用；直连不通时 jsDelivr 和镜像并发，取生成时间最新的一份（镜像可能给缓存的旧文件）
+        function newestWall(name) {
+          var urls = [SNAP_RAW + name, SNAP_CDN + name].concat(SNAP_MIRRORS.map(function (m) { return m + "/" + SNAP_RAW + name; }));
+          return new Promise(function (ok, no) {
+            var best = null, left = urls.length, settled = false;
+            function finish() { if (settled) return; settled = true; if (best) ok(best); else no(new Error("none")); }
+            urls.forEach(function (u, i) {
+              getWall(u, 8000).then(function (d) {
+                if (i === 0) { best = d; finish(); return; }
+                if (!best || wallStamp(d) > wallStamp(best)) best = d;
+              }).catch(function () {}).then(function () { if (--left === 0) finish(); });
+            });
+          });
+        }
+        function readWallCache() {
+          try { var c = JSON.parse(localStorage.getItem(WALL_KEY) || "null"); return c && c.d && Array.isArray(c.d.sponsors) ? c : null; } catch (e) { return null; }
+        }
+        function saveWallCache(d, at) { try { localStorage.setItem(WALL_KEY, JSON.stringify({ at: at, d: d })); } catch (e) {} }
+        function showWall(d, asOf) { sponState = d; sponAsOf = asOf; renderSponsors(d); renderContrib(d); flyOnce(d); }
+        try {
+          getWall("https://beacon.0666555.xyz/v1/micmask/sponsors", 8000)
+            .then(function (d) { saveWallCache(d, Math.floor(Date.now() / 1000)); showWall(d, 0); })
+            .catch(function () {
+              var cache = readWallCache();
+              return newestWall("wall.json")
+                .catch(function () { return newestWall("sponsors.json"); })
+                .then(function (d) {
+                  var at = wallStamp(d);
+                  // 快照比本浏览器上次拿到的还旧（比如下午实时拿过、晚上后台挂了），用本地的
+                  if (cache && cache.at > at) { showWall(cache.d, cache.at); return; }
+                  saveWallCache(d, at); showWall(d, at);
+                }, function () { if (cache) showWall(cache.d, cache.at); else sponFailed(); });
+            })
             .catch(sponFailed);
         } catch (e) { sponFailed(); }
       })();

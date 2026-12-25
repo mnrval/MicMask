@@ -86,7 +86,7 @@ object NeonVocoder {
     /** Java 堆用量，一行（OOM 日志用） */
     fun heapLine(): String = Runtime.getRuntime().let { r -> "堆 ${(r.totalMemory() - r.freeMemory()) shr 20}/${r.maxMemory() shr 20} MB" }
 
-    fun prepare(env: OrtEnvironment, model: File, threads: Int): Split? {
+    fun prepare(env: OrtEnvironment, model: File, threads: Int, fullWave: Boolean = false): Split? {
         val dir = File(model.parentFile, DIR)
         val s = stem(model)
         val pre = File(dir, "$s.pre.onnx"); val blob = File(dir, "$s.mmvoc"); val meta = File(dir, "$s.json")
@@ -120,7 +120,7 @@ object NeonVocoder {
         val check = File(dir, "$s.check.onnx")
         val snr = try {
             VocoderSplit.write(plan, check, pruned = false)
-            selfCheck(env, check, blob, plan.z, plan.har, plan.cond, threads)
+            selfCheck(env, check, blob, plan.z, plan.har, plan.cond, threads, fullWave)
         } catch (e: Throwable) { L.e("声码器校验出错（下次加载再试）", e); null } finally { check.delete() }
         if (snr == null || snr.isNaN()) { pre.delete(); blob.delete(); return null }   // 出错不记结论，下次重试
         val ok = snr >= CHECK_SNR_DB
@@ -150,7 +150,7 @@ object NeonVocoder {
         return Triple(ph, pc, f0)
     }
 
-    private fun selfCheck(env: OrtEnvironment, check: File, blob: File, zN: String, harN: String, condN: String?, threads: Int): Double {
+    private fun selfCheck(env: OrtEnvironment, check: File, blob: File, zN: String, harN: String, condN: String?, threads: Int, fullWave: Boolean): Double {
         val so = OrtSession.SessionOptions().apply { setIntraOpNumThreads(threads); setInterOpNumThreads(1) }
         env.createSession(check.absolutePath, so).use { s ->
             val emb = ((s.inputInfo["phone"]?.info as? ai.onnxruntime.TensorInfo)?.shape?.getOrNull(2)?.toInt() ?: 768).let { if (it > 0) it else 768 }
@@ -158,6 +158,7 @@ object NeonVocoder {
             val dec = open(blob, threads, true)
             try {
                 var sig = 0.0; var err = 0.0
+                val fullEnergy = if (fullWave) VocoderWaveEnergy() else null
                 for (seed in 0 until 2) {
                     val (ph, pc, pf) = testInput(LiveRvc.T, emb, seed)
                     val o = runFull(env, s, ph, pc, pf, LiveRvc.T)
@@ -166,10 +167,13 @@ object NeonVocoder {
                     val har = o[harN]!!.first
                     val cond = condN?.let { o[it]!!.first }
                     val y = dec.run(z, zs[2].toInt(), har, cond)
-                    val n = minOf(ref.size, y.size)
-                    for (i in 0 until n) { val d = (ref[i] - y[i]).toDouble(); sig += ref[i].toDouble() * ref[i]; err += d * d }
+                    if (fullEnergy != null) fullEnergy.add(ref, y, vocoderSamples(zs[2].toInt(), dec.perFrame), dec.perFrame)
+                    else for (i in 0 until minOf(ref.size, y.size)) {
+                        val d = (ref[i] - y[i]).toDouble(); sig += ref[i].toDouble() * ref[i]; err += d * d
+                    }
                 }
-                return 10 * log10(sig / maxOf(err, 1e-30))
+                fullEnergy?.trimNote()?.takeIf { it.isNotEmpty() }?.let { L.i("声码器整段校验：$it") }
+                return fullEnergy?.snr() ?: (10 * log10(sig / maxOf(err, 1e-30)))
             } finally { dec.close() }
         }
     }

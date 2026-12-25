@@ -1,0 +1,566 @@
+{
+ "format": 2,
+ "source": "beacon",
+ "updated": 1798177510,
+ "count": 51,
+ "total": 409.0,
+ "plans": [
+  {
+   "id": "5a2e6d94e42011f18ad35254001e7c00",
+   "title": "Taocryptの项目赞助",
+   "price": "￥5/月",
+   "desc": ""
+  }
+ ],
+ "sponsors": [
+  {
+   "name": "爱发电用户_HmfE",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "tier": "Taocryptの项目赞助",
+   "amount": 54,
+   "since": 1796996956,
+   "last": 1796996956,
+   "expire": 1828532956
+  },
+  {
+   "name": "搁浅",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=395166284&s=100",
+   "remark": "来自用户：搁浅 的赞赏",
+   "tier": "其它渠道",
+   "amount": 50,
+   "since": 1796087675,
+   "last": 1796087675,
+   "expire": 1822353275
+  },
+  {
+   "name": "爱发电用户_VmhX",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=429396528&s=100",
+   "remark": "来自用户：吃鱼 的赞赏",
+   "tier": "Taocryptの项目赞助",
+   "amount": 15,
+   "since": 1796041064,
+   "last": 1796041064,
+   "expire": 1803817064
+  },
+  {
+   "name": "爱发电用户_751ef",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 15,
+   "since": 1796730717,
+   "last": 1796730717,
+   "expire": 1804506717
+  },
+  {
+   "name": "爱发电用户_c0643",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 15,
+   "since": 1796926329,
+   "last": 1796926329,
+   "expire": 1804702329
+  },
+  {
+   "name": "爱发电用户_5fbfa",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 15,
+   "since": 1797167508,
+   "last": 1797167508,
+   "expire": 1804943508
+  },
+  {
+   "name": "爱发电用户_F7wn",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-orange.png",
+   "tier": "Taocryptの项目赞助",
+   "amount": 15,
+   "since": 1797229220,
+   "last": 1797229220,
+   "expire": 1805005220
+  },
+  {
+   "name": "天域",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=898341642&s=100",
+   "remark": "老大，加油！",
+   "tier": "Taocryptの项目赞助",
+   "amount": 10,
+   "since": 1795707103,
+   "last": 1796290327,
+   "expire": 1800977503
+  },
+  {
+   "name": "爱发电用户_JcW4",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "tier": "Taocryptの项目赞助",
+   "amount": 10,
+   "since": 1797834965,
+   "last": 1798003070,
+   "expire": 1803191765
+  },
+  {
+   "name": "爱发电用户_b7beb",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=1283928887&s=100",
+   "remark": "拼好饭加根肠",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1795706352,
+   "last": 1795706352,
+   "expire": 1798298352
+  },
+  {
+   "name": "爱发电用户_1645d",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "加油加油",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1795709081,
+   "last": 1795709081,
+   "expire": 1798301081
+  },
+  {
+   "name": "阿记",
+   "avatar": "https://pic1.afdiancdn.com/user/user_upload_osl/9ec198ca7d5d5fb01202dc0a270faf62_w132_h132_s4.jpeg",
+   "remark": "加油加油",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1795746081,
+   "last": 1795746081,
+   "expire": 1798338081
+  },
+  {
+   "name": "爱发电用户_dfd72",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "666",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1795800002,
+   "last": 1795800002,
+   "expire": 1798392002
+  },
+  {
+   "name": "爱发电用户_8abb0",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "免费不错 继续坚持",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1795863965,
+   "last": 1795863965,
+   "expire": 1798455965
+  },
+  {
+   "name": "爱发电用户_f7e11",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1795866655,
+   "last": 1795866655,
+   "expire": 1798458655
+  },
+  {
+   "name": "茹意小梦",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=1820253527&s=100",
+   "remark": "来自用户：茹意小梦 的赞赏",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796086734,
+   "last": 1796086734,
+   "expire": 1798765134
+  },
+  {
+   "name": "ukc34395",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796089529,
+   "last": 1796089529,
+   "expire": 1798767929
+  },
+  {
+   "name": "YuMi",
+   "avatar": "https://pic1.afdiancdn.com/user/d1107c38ee0a11f192ad5254001e7c00/avatar/aa12ae7587eb1c08136b6973e0719b4b_w1436_h982_s1857.png",
+   "remark": "支持火花花谢谢喵",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796186569,
+   "last": 1796186569,
+   "expire": 1798864969
+  },
+  {
+   "name": "爱发电用户_80b46",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "真是一个伟大的项目",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796227442,
+   "last": 1796227442,
+   "expire": 1798905842
+  },
+  {
+   "name": "爱发电用户_4e197",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "加油大佬！！！！！",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796294149,
+   "last": 1796294149,
+   "expire": 1798972549
+  },
+  {
+   "name": "爱发电用户_62f7b",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "我爱你!!!",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796310078,
+   "last": 1796310078,
+   "expire": 1798988478
+  },
+  {
+   "name": "爱发电用户_kAs9",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-yellow.png",
+   "remark": "人生遇见，三生有幸",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796340333,
+   "last": 1796340333,
+   "expire": 1799018733
+  },
+  {
+   "name": "爱发电用户_414a4",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "希望能优化IQoo天玑版本😊加油！",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796358552,
+   "last": 1796358552,
+   "expire": 1799036952
+  },
+  {
+   "name": "爱发电用户_15fed",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796398680,
+   "last": 1796398680,
+   "expire": 1799077080
+  },
+  {
+   "name": "爱发电用户_e9Bc",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "remark": "加油",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796459732,
+   "last": 1796459732,
+   "expire": 1799138132
+  },
+  {
+   "name": "爱发电用户_39df9",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "加油吧 越做越好",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796470710,
+   "last": 1796470710,
+   "expire": 1799149110
+  },
+  {
+   "name": "爱发电用户_21ee1",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796669033,
+   "last": 1796669033,
+   "expire": 1799347433
+  },
+  {
+   "name": "薇尔希",
+   "avatar": "https://pic1.afdiancdn.com/user/1e84c6e663ee11ed962052540025c377/avatar/a73b20488c9f11f95f566bbf62b53363_w512_h512_s301.png",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796696360,
+   "last": 1796696360,
+   "expire": 1799374760
+  },
+  {
+   "name": "爱发电用户_c62b3",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796718265,
+   "last": 1796718265,
+   "expire": 1799396665
+  },
+  {
+   "name": "爱发电用户_CxeW",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-blue.png",
+   "remark": "呦呦切克闹煎饼果子来一套我说鸡蛋你说要",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796788287,
+   "last": 1796788287,
+   "expire": 1799466687
+  },
+  {
+   "name": "苍穹同学",
+   "avatar": "https://pic1.afdiancdn.com/user/e51f86ae3ed211efbf1252540025c377/avatar/b3d0a79e482048fad53d51c2054dac30_w822_h823_s158.jpeg",
+   "remark": "喜欢泥",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796819830,
+   "last": 1796819830,
+   "expire": 1799498230
+  },
+  {
+   "name": "余",
+   "avatar": "https://pic1.afdiancdn.com/user/5ffa09faf43c11f181dc52540083324c/avatar/607a28fb439c00129a6ef9ecb65fa8fc_w2400_h1080_s766.jpeg",
+   "remark": "希望能一直开发下去",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796867557,
+   "last": 1796867557,
+   "expire": 1799545957
+  },
+  {
+   "name": "爱发电用户_qKkJ",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-orange.png",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796913009,
+   "last": 1796913009,
+   "expire": 1799591409
+  },
+  {
+   "name": "爱发电用户_aWUS",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "remark": "加油",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796918039,
+   "last": 1796918039,
+   "expire": 1799596439
+  },
+  {
+   "name": "爱发电用户_85NP",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "remark": "发票",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796922412,
+   "last": 1796922412,
+   "expire": 1799600812
+  },
+  {
+   "name": "爱发电用户_tPFA",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796972778,
+   "last": 1796972778,
+   "expire": 1799651178
+  },
+  {
+   "name": "爱发电用户_dcf64",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "加油！！！",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796975570,
+   "last": 1796975570,
+   "expire": 1799653970
+  },
+  {
+   "name": "1",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-yellow.png",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796988166,
+   "last": 1796988166,
+   "expire": 1799666566
+  },
+  {
+   "name": "爱发电用户_CRjn",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png",
+   "remark": "加油",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1796990155,
+   "last": 1796990155,
+   "expire": 1799668555
+  },
+  {
+   "name": "爱发电用户_42c53",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797008812,
+   "last": 1797008812,
+   "expire": 1799687212
+  },
+  {
+   "name": "爱发电用户_38db9",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797036718,
+   "last": 1797036718,
+   "expire": 1799715118
+  },
+  {
+   "name": "爱发电用户_63470",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797091836,
+   "last": 1797091836,
+   "expire": 1799770236
+  },
+  {
+   "name": "爱发电用户_QrAH",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-orange.png",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797126039,
+   "last": 1797126039,
+   "expire": 1799804439
+  },
+  {
+   "name": "YMQWQ",
+   "avatar": "https://pic1.afdiancdn.com/user/b7aa9a0e38a211f08cb852540025c377/avatar/75ccbf10cf17b9e2733c4cbb46b5e7f4_w640_h640_s59.jpeg",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797139142,
+   "last": 1797139142,
+   "expire": 1799817542
+  },
+  {
+   "name": "爱发电用户_dacae",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "remark": "凡王之血  必以剑终  汝必以痛  偿还僭越  汝必以眼  偿还狂妄  汝必以血  偿还背叛  我重临世界之日  诸逆臣",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797184751,
+   "last": 1797184751,
+   "expire": 1799863151
+  },
+  {
+   "name": "爱发电用户_dbkP",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-blue.png",
+   "remark": "加油",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797503053,
+   "last": 1797503053,
+   "expire": 1800181453
+  },
+  {
+   "name": "屿",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-yellow.png",
+   "remark": "挺喜欢的，简直是我们社恐人士的福音！有了好听的声音，连空气都变得轻盈自在。这个项目真的让人觉得wow...太赞了！(词穷",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797512680,
+   "last": 1797512680,
+   "expire": 1800191080
+  },
+  {
+   "name": "爱发电用户_VcKG",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-blue.png",
+   "remark": "加油",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797521900,
+   "last": 1797521900,
+   "expire": 1800200300
+  },
+  {
+   "name": "宇尘",
+   "avatar": "https://pic1.afdiancdn.com/user/8064f6dcfc5711f18419525400c8052f/avatar/c61aa0593d2d46e7ca5a934b68d54a8b_w600_h600_s34.jpeg",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797759626,
+   "last": 1797759626,
+   "expire": 1800438026
+  },
+  {
+   "name": "爱发电用户_18751",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1797847132,
+   "last": 1797847132,
+   "expire": 1800525532
+  },
+  {
+   "name": "爱发电用户_f69d4",
+   "avatar": "https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/",
+   "tier": "Taocryptの项目赞助",
+   "amount": 5,
+   "since": 1798024017,
+   "last": 1798024017,
+   "expire": 1800702417
+  },
+  {
+   "kind": "contributor",
+   "name": "Shiro",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=2365315406&s=100",
+   "remark": "白天是社畜，晚上是御姐。MicMask 给了我第二条声带。",
+   "since": 1795672637
+  },
+  {
+   "kind": "contributor",
+   "name": "生人勿近",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=204769817&s=100",
+   "remark": "早期贡献用户",
+   "since": 1795675835
+  },
+  {
+   "kind": "contributor",
+   "name": "ㅤ宣（消息都会回，比较忙",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=3051364599&s=100",
+   "remark": "助力本项目宣传推广",
+   "since": 1795675910
+  },
+  {
+   "kind": "contributor",
+   "name": "无所谓",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=2712360287&s=100",
+   "remark": "早期贡献用户",
+   "since": 1795675967
+  },
+  {
+   "kind": "contributor",
+   "name": "十四",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=3526693952&s=100",
+   "remark": "早期贡献用户",
+   "since": 1795675990
+  },
+  {
+   "kind": "contributor",
+   "name": "杨间",
+   "avatar": "https://q1.qlogo.cn/g?b=qq&nk=1478162631&s=100",
+   "remark": "早期贡献用户",
+   "since": 1795676016
+  }
+ ],
+ "contributors": [
+  {
+   "login": "Taocrypt",
+   "name": "Taocrypt",
+   "avatar_url": "https://avatars.githubusercontent.com/u/60217493?v=4",
+   "html_url": "https://github.com/Taocrypt",
+   "contributions": 416,
+   "remark": "感谢每一位贡献者的付出"
+  },
+  {
+   "login": "zugsj666",
+   "name": "zugsj666",
+   "avatar_url": "https://avatars.githubusercontent.com/u/267282287?v=4",
+   "html_url": "https://github.com/zugsj666",
+   "contributions": 2,
+   "remark": "Q群热心群友⁧~喵⁧殇绯"
+  }
+ ],
+ "generated": 1798177510,
+ "generated_at": "2026-12-25T05:45:10Z"
+}

@@ -163,7 +163,7 @@ class LiveService : Service() {
                 // 推理放在 shell 进程里跑：App 切到后台会被系统降频/冻结（日志里出现过 11~28 s 停顿），shell 进程不会
                 MicInjector.startLive(applicationContext, target, semis,
                     source, external = true,
-                    primeMs = 380, rvcInShell = true) { msg ->
+                    primeMs = LivePrime.forTier(Prefs.main(applicationContext).getInt("ai_tier", 0)), rvcInShell = true) { msg ->
                     status(msg)
                     if (!MicInjector.liveOn) stopSelf()
                 }

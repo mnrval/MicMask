@@ -71,8 +71,8 @@ class A31SchedTest {
 
     @Test fun speechDropHoldNearTargetOpen() {
         val hold = RvcBacklog.holdSamples(sr)
-        assertEquals(sr * 5 / 2, hold)
-        assertEquals(0, RvcBacklog.speechDrop(RvcBacklog.CAP_3, hold, block, sr, 5_000, hold = true))        // 放宽后 2.5 s 内不丢
+        assertEquals(sr * 4, hold)                                                                            // 断音反馈 12-22：2.5 s → 4 s
+        assertEquals(0, RvcBacklog.speechDrop(RvcBacklog.CAP_3, hold, block, sr, 5_000, hold = true))        // 放宽后 4 s 内不丢
         assertEquals(block, RvcBacklog.speechDrop(RvcBacklog.CAP_3, hold + 1, block, sr, 5_000, hold = true)) // 超出仍丢
         assertEquals(true, RvcBacklog.hold(0, Long.MAX_VALUE))      // 目标没在录
         assertEquals(true, RvcBacklog.hold(1, 1_999))               // 刚开麦

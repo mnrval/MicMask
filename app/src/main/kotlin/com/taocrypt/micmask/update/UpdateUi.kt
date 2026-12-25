@@ -131,6 +131,32 @@ fun UpdateDialog(liveOn: Boolean = false) {
     }
 }
 
+/** 启动提示：点空白处、返回键都不关；链接按钮只打开链接，次要按钮只关本次 */
+@Composable
+fun UpdateNoticeDialog() {
+    val ctx = LocalContext.current
+    val show by Updater.notice.collectAsState()
+    if (!show) return
+    WindowDialog(show = true, title = tr("非官方修改版"), onDismissRequest = {}) {
+        Column {
+            Text(tr("当前安装的不是官方发布的版本，可能被修改过。请谨慎使用，注意隐私和账号安全。建议从官网或官方频道下载正式版。"),
+                fontSize = 14.sp, lineHeight = 21.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(tr("正式版与当前安装包的签名不同，需要先卸载当前版本再安装，卸载会清空 App 内的数据。"),
+                fontSize = 12.sp, lineHeight = 18.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(tr("打开官网"), onClick = { com.taocrypt.micmask.ui2.openUrl(ctx, com.taocrypt.micmask.ui2.AboutLinks.SITE) },
+                    modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                TextButton(tr("官方频道"), onClick = { com.taocrypt.micmask.ui2.openQqChannel(ctx) },
+                    modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+            Spacer(Modifier.height(8.dp))
+            TextButton(tr("我知道风险，继续使用"), onClick = { Updater.notice.value = false }, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
 /** 下载镜像设置页 */
 @Composable
 fun MirrorPage() {

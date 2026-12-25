@@ -17,6 +17,8 @@ object SpeakerSfx {
     // 语音包
     @Volatile private var sfx: ShortArray? = null
     @Volatile private var sfxPos = 0
+    /** 待执行的跳转（混音线程在下一块开头取走；直接改 sfxPos 会被正在混的这一块写回覆盖） */
+    @Volatile private var sfxSeek = -1
     @Volatile private var sfxGain = 1f
     @Volatile private var sfxLoop = false
     @Volatile private var sfxTrack: Thread? = null
@@ -25,12 +27,20 @@ object SpeakerSfx {
     fun playSfx(f: File, gain: Float, loop: Boolean): Int {
         val b = runCatching { f.readBytes() }.getOrNull() ?: return -1
         val a = ShortArray(b.size / 2) { i -> ((b[2 * i].toInt() and 0xff) or (b[2 * i + 1].toInt() shl 8)).toShort() }
-        sfxPos = 0; sfxGain = gain; sfxLoop = loop; sfx = a
+        sfxSeek = -1; sfxPos = 0; sfxGain = gain; sfxLoop = loop; sfx = a
         if (sfxTrack == null) sfxTrack = Thread({ sfxOnly() }, "speaker-sfx").also { it.start() }
         return a.size
     }
 
     fun stopSfx() { sfx = null }
+    /** test20：播放中改增益（送麦时外放跟着调音台音效耳返增益实时变） */
+    fun setSfxGain(g: Float) { sfxGain = g }
+
+    /** 外放这一份的播放控制（2.1.4-alpha.18）：跳转、即时改音量 / 循环；返回 [位置, 总长, 循环]，总长 0 = 没在放 */
+    fun seek(pos: Int) { sfx?.let { a -> sfxSeek = pos.coerceIn(0, maxOf(0, a.size - 1)) } }
+    fun setGain(g: Float) { sfxGain = g }
+    fun setLoop(v: Boolean) { sfxLoop = v }
+    fun state(): IntArray { val a = sfx; return intArrayOf(if (a == null) 0 else sfxPos, a?.size ?: 0, if (sfxLoop) 1 else 0) }
 
     private fun newTrack(bufMs: Int): AudioTrack {
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -47,6 +57,7 @@ object SpeakerSfx {
     private fun mixSfx(buf: FloatArray, n: Int) {
         val a = sfx ?: return
         var p = sfxPos; val g = sfxGain / 32768f
+        sfxSeek.let { k -> if (k >= 0) { sfxSeek = -1; p = k } }
         for (i in 0 until n) {
             if (p >= a.size) { if (sfxLoop) p = 0 else { sfx = null; break } }
             val y = buf[i] + a[p++] * g

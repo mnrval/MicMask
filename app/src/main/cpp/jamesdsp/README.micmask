@@ -1,0 +1,16 @@
+libjamesdsp（JamesDSP 音效引擎核心库）— MicMask 随附副本
+
+来源
+- 上游作者：James Fung（james34602），JamesDSPManager / libjamesdsp
+- 取自 JDSP4Linux（https://github.com/Audio4Linux/JDSP4Linux）提交 3b92457078f4b3943393b392d9f321dfda2424f8 的
+  libjamesdsp/subtree/Main/libjamesdsp/jni/jamesdsp/jdsp/（subtree 来自 https://github.com/ThePBone/JamesDSPManager 分支 extensions），
+  jni/jamesdsp/cpthread.h（jdsp_header.h 以 ../cpthread.h 引用），以及 libjamesdsp/EELStdOutExtension.c/.h（JDSP4Linux，Tim Schneeberger）。
+- 未修改上游文件；只新增 jni_jamesdsp.c（MicMask 自写 JNI 封装，接口思路参考 RootlessJamesDSP 的 libjamesdsp-wrapper）
+  与 PrintfStdOutExtension.h（MicMask 自写替代头：Android 上日志直接走 liblog）。
+
+许可
+- 本目录 LICENSE 为上游随附的 GPL-2.0 原文。上游文件头未限定版本，按 GPL-2.0 第 9 节「未指定版本号时可选择任一版本」，
+  MicMask 以 GPL-3.0 发布整个程序（与本仓库主许可一致）。
+- 个别文件带自己的许可头（例如 Effects/reverb.c 来自 sndfilter，MIT；eel2 来自 Cockos WDL/EEL2，zlib 类许可；
+  libsamplerate、dr_wav/dr_mp3/dr_flac、Mersenne Twister 等各自许可），以各文件头为准，均与 GPL-3.0 兼容。全部版权头原样保留。
+- 编译为单独的 libmicmask_jdsp.so（见 ../CMakeLists.txt），只在声卡页启用「JamesDSP 引擎」时加载。

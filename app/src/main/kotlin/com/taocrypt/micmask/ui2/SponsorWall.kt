@@ -66,7 +66,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.text.DecimalFormat
 
-/** 赞赏墙：读 Beacon 赞助接口（/v1/<app>/sponsors），失败时用 GitHub 上的 sponsors.json；格式相同。 */
+/** 赞赏墙：读 Beacon 赞助接口（/v1/<app>/sponsors），失败时用 GitHub 上的快照 wall.json / 爱发电名单 sponsors.json，再不行用本机缓存；格式相同（见 SponsorSnap）。 */
 internal data class SponsorPlan(val id: String, val title: String, val price: Double, val desc: String)
 
 /** 缓存名单里的档位（Beacon 接口才有 plans；没有时返回空，由调用方用默认档位） */
@@ -88,6 +88,8 @@ private fun avatarOf(o: JSONObject): String = o.optString("avatar").ifBlank {
     o.optString("qq").filter { it.isDigit() }.takeIf { it.length in 5..12 }?.let { "https://q1.qlogo.cn/g?b=qq&nk=$it&s=100" } ?: ""
 }
 private const val KEY = "sponsors_json"
+/** 本机缓存名单对应的时间（Unix 秒）：实时拿到的记拉取时间，快照记快照生成时间 */
+private const val KEY_AT = "sponsors_json_at"
 private val avatarCache = HashMap<String, ImageBitmap?>()
 
 private fun parse(text: String): SponsorDoc? = runCatching {
@@ -132,26 +134,37 @@ private fun wallJson(w: com.taocrypt.beacon.SponsorWall): String {
     return j.toString()
 }
 
-private suspend fun loadSponsors(ctx: Context): SponsorDoc? {
-    // Beacon SDK 优先（实时），GitHub Action 生成的 sponsors.json 兜底
-    if (com.taocrypt.micmask.BeaconHub.enabled) {
-        val w = kotlinx.coroutines.suspendCancellableCoroutine<com.taocrypt.beacon.SponsorWall?> { c -> com.taocrypt.beacon.Beacon.fetchSponsors { if (c.isActive) c.resumeWith(Result.success(it)) } }
-        if (w != null) {
-            val t = wallJson(w)
-            parse(t)?.let { Prefs.main(ctx).edit().putString(KEY, t).apply(); return it }
-        }
-    }
-    return withContext(Dispatchers.IO) {
-        for (u in AboutLinks.SPONSORS) {
-            val b = get(u) ?: continue
-            val t = String(b, Charsets.UTF_8)
-            val d = parse(t) ?: continue
-            Prefs.main(ctx).edit().putString(KEY, t).apply()
-            return@withContext d
-        }
-        L.w("赞赏墙：名单拉取失败，用缓存")
-        null
-    }
+/** 名单 + 它对应的时间（Unix 秒，0 = 不知道）+ 来源 */
+private class Loaded(val doc: SponsorDoc, val src: WallSrc, val asOf: Long)
+
+/** GitHub 上的名单：raw.githubusercontent 先直连、不通走检查更新同一套镜像（取生成时间最新的一份）；jsDelivr 直接取 */
+private suspend fun ghList(ctx: Context, url: String): String? =
+    if (url.startsWith("https://raw.githubusercontent.com/"))
+        com.taocrypt.micmask.update.Updater.fetchGhBest(ctx, url, valid = { parse(it) != null }, score = SponsorSnap::stampOf, minScore = 0, enough = 1)
+    else withContext(Dispatchers.IO) { get(url)?.let { String(it, Charsets.UTF_8) } }
+
+/**
+ * 12-24：后台（实时）→ GitHub 快照 wall.json（直连 / 镜像 / jsDelivr）→ 旧的爱发电名单 sponsors.json → 本机上次成功的名单（SponsorSnap.load）。
+ * 联网拿到的写进本机缓存并记下时间；全都没有返回 null。
+ */
+private suspend fun loadSponsors(ctx: Context): Loaded? {
+    val sp = Prefs.main(ctx)
+    val p = SponsorSnap.load(
+        live = {
+            if (!com.taocrypt.micmask.BeaconHub.enabled) null
+            else kotlinx.coroutines.suspendCancellableCoroutine<com.taocrypt.beacon.SponsorWall?> { c ->
+                com.taocrypt.beacon.Beacon.fetchSponsors { if (c.isActive) c.resumeWith(Result.success(it)) }
+            }?.let(::wallJson)
+        },
+        snapshots = (AboutLinks.SPONSOR_SNAPSHOT + AboutLinks.SPONSORS).map { u -> suspend { ghList(ctx, u) } },
+        cache = { sp.getString(KEY, null)?.let { it to sp.getLong(KEY_AT, 0L) } },
+        valid = { parse(it) != null },
+        now = System.currentTimeMillis() / 1000,
+    )
+    if (p == null) { L.w("赞赏墙：后台、GitHub 快照、本机缓存都没有名单"); return null }
+    if (SponsorSnap.shouldStore(p)) sp.edit().putString(KEY, p.text).putLong(KEY_AT, p.asOf).apply()
+    if (p.src != WallSrc.LIVE) L.w("赞赏墙：后台拉取失败，用${if (p.src == WallSrc.SNAPSHOT) "GitHub 快照" else "本机缓存"}（${day(p.asOf, "yyyy-MM-dd HH:mm")}）")
+    return parse(p.text)?.let { Loaded(it, p.src, p.asOf) }
 }
 
 private suspend fun loadAvatar(url: String): ImageBitmap? {
@@ -206,7 +219,12 @@ fun SponsorWall(header: @Composable () -> Unit = {}) {
     var doc by remember { mutableStateOf(Prefs.main(ctx).getString(KEY, null)?.let(::parse)) }
     var showAll by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { val d = loadSponsors(ctx); if (d != null) doc = d else failed = true }
+    // 名单不是后台实时数据时（GitHub 快照或本机缓存），显示它对应的时间；0 = 实时或不知道，不显示
+    var asOf by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        val r = loadSponsors(ctx)
+        if (r != null) { doc = r.doc; asOf = if (r.src == WallSrc.LIVE) 0L else r.asOf } else failed = true
+    }
     val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
 
     var demo by remember { mutableStateOf(false) }
@@ -233,6 +251,7 @@ fun SponsorWall(header: @Composable () -> Unit = {}) {
         if (d != null && tab == 1 && d.contributors.isNotEmpty()) {
             Text(tr("{0} 位贡献者，谢谢你们！", d.contributors.size), fontSize = 13.sp, color = summary,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp))
+            if (!demo) AsOf(asOf)
             Danmaku(d.contributors)
             Collapsible(tr("全部贡献者 {0} 位", d.contributors.size)) {
                 Column { d.contributors.forEachIndexed { i, s -> SponsorRow(99, s) }; Spacer(Modifier.size(8.dp)) }
@@ -246,6 +265,7 @@ fun SponsorWall(header: @Composable () -> Unit = {}) {
         }
         Text(tr("{0} 位赞助者 · 累计 {1}，谢谢你们！", d.count, yuan(d.total)), fontSize = 13.sp, color = summary,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp))
+        if (!demo) AsOf(asOf)
         // 完整名单：在期的在上，过期的进「历史赞助」，各自按金额从高到低
         val cur = d.list.filter { it.active }.sortedByDescending { it.amount }
         val past = d.list.filterNot { it.active }.sortedByDescending { it.amount }
@@ -271,6 +291,14 @@ fun SponsorWall(header: @Composable () -> Unit = {}) {
             }
         }
     }
+}
+
+/** 名单不是实时数据时的小字说明，如「数据更新于 2026-12-24 08:05」 */
+@Composable
+private fun AsOf(sec: Long) {
+    if (sec <= 0) return
+    Text(tr("数据更新于 {0}", day(sec, "yyyy-MM-dd HH:mm")), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        modifier = Modifier.padding(horizontal = 16.dp))
 }
 
 @Composable

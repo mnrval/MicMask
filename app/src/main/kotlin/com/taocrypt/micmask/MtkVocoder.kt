@@ -48,6 +48,13 @@ object MtkVocoder {
     internal fun unloadGate(held: Boolean) { if (held && gate.isWriteLockedByCurrentThread) gate.writeLock().unlock() }
     private val rejectSnr = ThreadLocal<Double?>()
     fun lastRejectSnr(): Double? = rejectSnr.get()
+    /** 延迟高反馈 12-21：上次 [open] 为什么没给出 NPU 声码器（null = 成功或本机不支持）：
+     *  trial 试跑失败 / build 建模型失败 / env 环境失败 / buffer 缓冲失败 / write 写图失败 / lib 找不到库 /
+     *  verdict 之前的结论不可用（非 SNR）/ crash 崩溃保护 / snr 校验不过（[NpuVocFallback.SNR]） */
+    private val failWhy = ThreadLocal<String?>()
+    fun lastFail(): String? = failWhy.get()
+    /** 结论文件里记的 App 版本（试跑失败的结论跨版本作废，见 [NpuTrialVerdict]） */
+    private val appVer: Long get() = BuildConfig.VERSION_CODE.toLong()
 
     /** 天玑 + Android 12 及以上 + LiteRT 认为本机可用；结果缓存 */
     val supported: Boolean by lazy {
@@ -277,7 +284,13 @@ object MtkVocoder {
         init { require(ins.size == 1 + (if (hasCond) 1 else 0) + sp.stages.size) { "LiteRT 输入个数 ${ins.size} 不对" } }
 
         /** 与 NeonVocoder.Dec.run 同样的接口：z[C*T] har[T*upp] cond[c0]? → 48k 波形 [T*480] */
-        @Synchronized fun run(z: FloatArray, tt: Int, har: FloatArray, cond: FloatArray?): FloatArray {
+        @Synchronized fun run(z: FloatArray, tt: Int, har: FloatArray, cond: FloatArray?): FloatArray =
+            render(z, tt, har, cond, checkRaw = false)
+
+        @Synchronized internal fun checkWave(z: FloatArray, har: FloatArray, cond: FloatArray?): FloatArray =
+            render(z, t, har, cond, checkRaw = true)
+
+        private fun render(z: FloatArray, tt: Int, har: FloatArray, cond: FloatArray?, checkRaw: Boolean): FloatArray {
             require(tt == t) { "块长 $tt 与 NPU 图 $t 不符" }
             val c = sp.cin
             for (ci in 0 until c) { val base = ci * t; for (k in 0 until t) zt[k * c + ci] = z[base + k] }
@@ -286,7 +299,10 @@ object MtkVocoder {
             if (hasCond) ins[k++].writeFloat(cond ?: zeroCond)
             for (i in sp.stages.indices) ins[k++].writeFloat(if (har.size == hl[i]) har else har.copyOf(hl[i]))
             infer { m.run(ins, outs) }
-            return QnnVocoder.tail48(sp, t, outs[0].readFloat())
+            val raw = outs[0].readFloat()
+            // 只校验：偏短（tail48 会补零掩盖截断）、多出一帧以上、出现非有限值时抛出；余量交给 tail48 照旧处理
+            if (checkRaw) fitVocoderWave(raw, vocoderSamples(t, sp.upp), sp.upp, "NPU 原始输出")
+            return QnnVocoder.tail48(sp, t, raw)
         }
 
         override fun close() {
@@ -301,11 +317,11 @@ object MtkVocoder {
      */
     fun open(split: NeonVocoder.Split, t: Int, samples: List<Triple<FloatArray, FloatArray, FloatArray?>>?,
              ref: ((FloatArray, Int, FloatArray, FloatArray?) -> FloatArray)?): Dec? {
-        rejectSnr.set(null)
+        rejectSnr.set(null); failWhy.set(null)
         if (!supported) return null
         val stem = split.blob.name.removeSuffix(".mmvoc")
         val base = File(split.blob.parentFile, "$stem.mtk${t}_$VERSION")
-        if (!crashEnter(base, File(base.path + ".json"), "天玑 NPU 声码器")) return null
+        if (!crashEnter(base, File(base.path + ".json"), "天玑 NPU 声码器")) { failWhy.set("crash"); return null }
         try { return openBody(split, t, samples, ref) } finally { crashExit(base) }
     }
 
@@ -384,19 +400,61 @@ object MtkVocoder {
     }
     internal fun cacheOk(cache: File) { runCatching { File(cache.path + ".ok").writeText(System.currentTimeMillis().toString()) } }
 
+    /** LiteRtException 的状态码（字段是私有的，反射读；读不到为 null） */
+    private fun liteRtStatus(t: Throwable): String? = if (t !is com.google.ai.edge.litert.LiteRtException) null else
+        runCatching { t.javaClass.getDeclaredField("status").apply { isAccessible = true }.get(t)?.toString() }.getOrNull()
+
+    /** 各输入 / 输出：我们写图时的形状（NWC）、LiteRT 报的张量类型、缓冲要求（字节）。试跑失败时写进日志 */
+    private fun shapeLine(m: CompiledModel, sp: QnnVocoder.Spec, t: Int, hasCond: Boolean): String {
+        val want = ArrayList<Pair<String, IntArray>>()
+        want += "z" to intArrayOf(1, 1, t, sp.cin)
+        if (hasCond) want += "cond" to intArrayOf(1, 1, 1, sp.c0)
+        var l = t
+        for ((i, st) in sp.stages.withIndex()) { l *= st.rate; want += "h$i" to intArrayOf(1, 1, l, st.noiseS) }
+        fun one(n: String, shape: IntArray, input: Boolean): String {
+            val ty = runCatching { (if (input) m.getInputTensorType(n) else m.getOutputTensorType(n)).toString() }.getOrElse { "?(${it.javaClass.simpleName})" }
+            val req = runCatching { (if (input) m.getInputBufferRequirements(n) else m.getOutputBufferRequirements(n)).bufferSize }.getOrNull()
+            return "$n 期望 ${shape.joinToString("×")}（${shape.fold(4L) { a, b -> a * b }} B）LiteRT $ty 缓冲 ${req ?: "?"} B"
+        }
+        return "张量：" + (want.map { (n, sh) -> one(n, sh, true) } + one("y", intArrayOf(1, 1, t * sp.upp, 1), false)).joinToString("；")
+    }
+
+    /** 本进程 logcat 里最近的 LiteRT / 联发科运行时原生报错（最多 12 行，等 2 s；读不到就写原因） */
+    internal fun nativeLogTail(max: Int = 12): String = runCatching {
+        val p = ProcessBuilder("logcat", "-d", "-t", "400", "--pid=${android.os.Process.myPid()}", "-v", "brief").redirectErrorStream(true).start()
+        val lines = java.util.Collections.synchronizedList(ArrayList<String>())
+        val rd = Thread({ runCatching { p.inputStream.bufferedReader().forEachLine { lines.add(it) } } }, "litert-logcat").apply { isDaemon = true; start() }
+        if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) p.destroy()
+        rd.join(500)
+        val got = LiteRtDiag.pick(synchronized(lines) { lines.toList() }, L.TAG, max)
+        if (got.isEmpty()) "（logcat ${lines.size} 行里没有 LiteRT / 联发科相关行）" else got.joinToString(" | ")
+    }.getOrElse { "读不到（${it.javaClass.simpleName}: ${it.message}）" }
+
     private fun openBody(split: NeonVocoder.Split, t: Int, samples: List<Triple<FloatArray, FloatArray, FloatArray?>>?,
              ref: ((FloatArray, Int, FloatArray, FloatArray?) -> FloatArray)?): Dec? {
         if (!supported) return null
-        val lib = libDir() ?: run { L.w("天玑 NPU 声码器：找不到 LiteRT 联发科库（libLiteRtDispatch_MediaTek.so）"); return null }
+        val lib = libDir() ?: run { L.w("天玑 NPU 声码器：找不到 LiteRT 联发科库（libLiteRtDispatch_MediaTek.so）"); failWhy.set("lib"); return null }
         val stem = split.blob.name.removeSuffix(".mmvoc")
         val base = File(split.blob.parentFile, "$stem.mtk${t}_$VERSION")
         val tfl = File(base.path + ".tflite"); val meta = File(base.path + ".json"); val cache = File(base.path + ".cache")
-        val mj = if (meta.isFile) runCatching { org.json.JSONObject(meta.readText()) }.getOrNull() else null
+        val mj0 = if (meta.isFile) runCatching { org.json.JSONObject(meta.readText()) }.getOrNull() else null
+        // 延迟高反馈 12-21：「试跑失败」不再永久有效。结论里记的 App versionCode 和现在不同（旧结论没记也算）就删掉结论再试一次；
+        // 本次运行里已经判过（verdicts）的不重试
+        val retryTrial = mj0 != null && verdicts[base.path] != false && NpuTrialVerdict.retry(
+            if (mj0.has("ok")) mj0.optBoolean("ok", true) else null, mj0.optString("why").takeIf { it.isNotEmpty() },
+            mj0.optString("kind").takeIf { it.isNotEmpty() }, mj0.optBoolean("crash", false), mj0.optLong("appVer", -1L), appVer)
+        if (retryTrial) {  // retryTrial 为真时 mj0 一定非空
+            L.i("天玑 NPU 声码器：之前判定不可用（${mj0.optString("why")}，App 版本 ${mj0.optLong("appVer", -1L).takeIf { it >= 0 } ?: "未记录"}），" +
+                "现在是 $appVer，删掉结论再试一次（再失败就记下本版本，不再重试）")
+            meta.delete()
+        }
+        val mj = if (retryTrial) null else mj0
         val prevOk: Boolean? = mj?.optBoolean("ok", true)
         val prevSnr: Double? = mj?.optDouble("snr")?.takeIf { !it.isNaN() }
         if (verdicts[base.path] == false || prevOk == false) {
-            L.w("天玑 NPU 声码器：之前判定不可用（${mj?.optString("why") ?: "本次运行已判定"}）；删除 ${meta.name} 可重试")
-            rejectSnr.set(prevSnr); return null
+            L.w("天玑 NPU 声码器：之前判定不可用（${mj?.optString("why") ?: "本次运行已判定"}）；删除 ${meta.name} 可重试" +
+                if (mj != null && NpuTrialVerdict.isTrialFail(mj.optString("why"), mj.optString("kind"))) "，或升级 App 后自动重试一次" else "")
+            rejectSnr.set(prevSnr); failWhy.set(if (prevSnr != null) NpuVocFallback.SNR else "verdict"); return null
         }
         val soc = soc()
         val hasCond = split.cond != null
@@ -413,7 +471,7 @@ object MtkVocoder {
                 tfl.delete()
                 L.e("天玑 NPU 声码器：写图失败", e)
                 meta.writeText(org.json.JSONObject().put("ok", false).put("why", "写图失败：${e.message?.take(160)}").toString())
-                return null
+                failWhy.set("write"); return null
             }
             cache.deleteRecursively()
             sp = QnnVocoder.parse(split.blob, weights = false)   // 写完就丢掉权重，Dec 只留结构
@@ -425,24 +483,34 @@ object MtkVocoder {
         val t1 = System.nanoTime()
         val held = loadGate(fresh, "天玑 NPU 声码器")
         val opts = mapOf(Environment.Option.DispatchLibraryDir to lib, Environment.Option.CompilerPluginLibraryDir to lib)
-        val env = try { Environment.create(CacheCtx(cache), opts, true) } catch (e: Throwable) { unloadGate(held); L.e("天玑 NPU 声码器：LiteRT 环境创建失败（libDir=$lib）", e); return null }
+        val env = try { Environment.create(CacheCtx(cache), opts, true) } catch (e: Throwable) { unloadGate(held); L.e("天玑 NPU 声码器：LiteRT 环境创建失败（libDir=$lib）；${LiteRtDiag.chain(e, status = ::liteRtStatus)}", e); failWhy.set("env"); return null }
         val acc = runCatching { env.getAvailableAccelerators().toString() }.getOrDefault("?")
         val m = try { CompiledModel.create(tfl.path, CompiledModel.Options(Accelerator.NPU), env) } catch (e: Throwable) { unloadGate(held);
-            L.e("天玑 NPU 声码器：建模型失败（$soc，加速器 $acc），删缓存下次重试", e); runCatching { env.close() }; cache.deleteRecursively(); return null
+            L.e("天玑 NPU 声码器：建模型失败（$soc，加速器 $acc），删缓存下次重试；${LiteRtDiag.chain(e, status = ::liteRtStatus)}；原生日志：${nativeLogTail()}", e)
+            runCatching { env.close() }; cache.deleteRecursively(); failWhy.set("build"); return null
         }
         unloadGate(held)
         val loadMs = (System.nanoTime() - t1) / 1_000_000
         val cacheKb = cache.walkTopDown().filter { it.isFile }.sumOf { it.length() } shr 10
         val dec = try { Dec(env, m, sp, t, hasCond, "") } catch (e: Throwable) {
-            L.e("天玑 NPU 声码器：建输入输出缓冲失败", e); runCatching { m.close() }; runCatching { env.close() }; return null
+            L.e("天玑 NPU 声码器：建输入输出缓冲失败；${LiteRtDiag.chain(e, status = ::liteRtStatus)}；${shapeLine(m, sp, t, hasCond)}", e)
+            runCatching { m.close() }; runCatching { env.close() }; failWhy.set("buffer"); return null
         }
         // 稳态单块耗时（3 次取中位）：明显偏慢多半是部分算子回落 CPU，写进日志方便看
+        var lastErr = ""
         val runMs = samples?.firstOrNull()?.let { (z, har, cond) ->
             runCatching {
                 dec.run(z, t, har, cond)
                 List(3) { val a = System.nanoTime(); dec.run(z, t, har, cond); (System.nanoTime() - a) / 1e6 }.sorted()[1]
-            }.onFailure { L.e("天玑 NPU 声码器：试跑失败（$soc）", it) }.getOrNull() ?: run { dec.close(); cache.deleteRecursively()
-                meta.writeText(org.json.JSONObject().put("ok", false).put("why", "试跑失败").put("soc", soc).toString()); return null }
+            }.onFailure {
+                // 延迟高反馈 12-21：以前只有 Java 层一句「Failed to invoke the compiled model」。补上异常链（含 LiteRT 状态码）、
+                // 各输入输出的期望形状 / LiteRT 报的张量类型 / 缓冲要求，以及本进程 logcat 里 LiteRT、联发科运行时的原生报错
+                L.e("天玑 NPU 声码器：试跑失败（$soc，加速器 $acc）；${LiteRtDiag.chain(it, status = ::liteRtStatus)}；${shapeLine(m, sp, t, hasCond)}；原生日志：${nativeLogTail()}", it)
+                lastErr = LiteRtDiag.chain(it, max = 2, status = ::liteRtStatus)
+            }.getOrNull() ?: run { dec.close(); cache.deleteRecursively()
+                meta.writeText(org.json.JSONObject().put("ok", false).put("why", "试跑失败").put("kind", NpuTrialVerdict.KIND_TRIAL).put("soc", soc)
+                    .put("ver", VERSION).put("appVer", appVer).put("appName", BuildConfig.VERSION_NAME).put("err", lastErr.take(300)).toString())
+                failWhy.set("trial"); return null }
         }
         dec.desc = "天玑 NPU（LiteRT ${VERSION.substringAfter('-')}）fp16 · $soc · T=$t · " +
             (if (fresh) "首次编译 ${loadMs}ms" else "从缓存加载 ${loadMs}ms") + " · 缓存 ${cacheKb} KB" +
@@ -451,24 +519,24 @@ object MtkVocoder {
         if (!samples.isNullOrEmpty() && ref != null && !meta.isFile && verdicts[base.path] == null) {
             val each = ArrayList<String>()
             val snr = runCatching {
-                var sig = 0.0; var err = 0.0
+                val energy = VocoderWaveEnergy()
+                val expected = vocoderSamples(t, sp.perFrame)
                 for ((z, har, cond) in samples) {
-                    val a = ref(z, t, har, cond); val b = dec.run(z, t, har, cond)
-                    var s1 = 0.0; var e1 = 0.0
-                    for (i in 0 until minOf(a.size, b.size)) { val d = (a[i] - b[i]).toDouble(); s1 += a[i].toDouble() * a[i]; e1 += d * d }
-                    each += "%.1f".format(10 * kotlin.math.log10(s1 / maxOf(e1, 1e-30)))
-                    sig += s1; err += e1
+                    val reference = ref(z, t, har, cond)
+                    val candidate = dec.checkWave(z, har, cond)
+                    each += "%.1f".format(energy.add(reference, candidate, expected, sp.perFrame))
                 }
-                10 * kotlin.math.log10(sig / maxOf(err, 1e-30))
+                energy.trimNote().takeIf { it.isNotEmpty() }?.let { L.i("天玑 NPU 声码器校验：$it") }
+                energy.snr()
             }.onFailure { L.e("天玑 NPU 声码器校验出错", it) }.getOrNull()
-            if (snr == null || snr.isNaN()) { dec.close(); return null }
+            if (snr == null || snr.isNaN()) { dec.close(); failWhy.set("check"); return null }
             val ok = QnnVocoder.verdict(snr, prevOk)
             val why = "与 fp32 原生声码器 SNR ${"%.1f".format(snr)} dB（${samples.size} 组固定样本 ${each.joinToString("/")}）"
             L.i("天玑 NPU 声码器校验：$why → ${if (ok) "通过" else "不通过"}")
             meta.writeText(org.json.JSONObject().put("ok", ok).put("why", why).put("snr", snr).put("rule", RULE).put("soc", soc)
                 .put("ver", VERSION).put("runMs", runMs ?: -1.0).toString())
             verdicts[base.path] = ok
-            if (!ok) { dec.close(); cache.deleteRecursively(); tfl.delete(); rejectSnr.set(snr); return null }
+            if (!ok) { dec.close(); cache.deleteRecursively(); tfl.delete(); rejectSnr.set(snr); failWhy.set(NpuVocFallback.SNR); return null }
         }
         verdicts.putIfAbsent(base.path, true)
         cacheOk(cache)

@@ -107,6 +107,24 @@
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/zip" />
             </intent-filter>
+            <!-- test12：按后缀认 .mvscp 预设包（test13 改名，旧 .mkx 照认）/ .mkxs 皮肤 / .mmcs 调音台皮肤（test19）/ .kxrack 机架（文件管理器给的 MIME 常是 */* 或 octet-stream） -->
+            <intent-filter android:label="@string/share_label">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.mvscp" />
+                <data android:pathPattern=".*\\..*\\.mvscp" />
+                <data android:pathPattern=".*\\.mkx" />
+                <data android:pathPattern=".*\\..*\\.mkx" />
+                <data android:pathPattern=".*\\.mkxs" />
+                <data android:pathPattern=".*\\.mmcs" />
+                <data android:pathPattern=".*\\..*\\.mmcs" />
+                <data android:pathPattern=".*\\.kxrack" />
+            </intent-filter>
         </activity>
 
         <!-- 崩溃提示 / 导出日志 / 安全模式：独立轻量进程，不初始化引擎、注入、插件（主进程启动即崩也能打开） -->
@@ -117,6 +135,17 @@
             android:excludeFromRecents="true"
             android:taskAffinity="com.taocrypt.micmask.crash"
             android:theme="@style/Theme.MicMask.Crash" />
+        <!-- test11：悬浮调音台搜索输入（透明对话框样式，独立任务栈，不进最近任务，离开即结束） -->
+        <activity
+            android:name=".KxSearchInputActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.taocrypt.micmask.kxinput"
+            android:launchMode="singleInstance"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|uiMode|screenLayout|smallestScreenSize"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustPan"
+            android:theme="@style/Theme.MicMask.KxInput" />
         <!-- Tailscale 插件宿主：插件 .so 只加载进 :ts 进程，崩溃不影响 App -->
         <service
             android:name=".link.TsService"
@@ -161,6 +190,14 @@
             android:name=".LiveFloatService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- feat/kx-rack：kX 机架悬浮调音台（.mkxs 皮肤） -->
+        <service
+            android:name=".KxMixerService"
+            android:exported="false" />
+        <!-- test14：调音台单独的悬浮窗 -->
+        <service
+            android:name=".ConsoleFloatService"
+            android:exported="false" />
         <!-- 快捷录音悬浮窗（提取音色模型 / 音效包 / 本地音频导入共用）：麦克风或 MediaProjection 录其他 App 的声音 -->
         <service
             android:name=".QuickRecService"

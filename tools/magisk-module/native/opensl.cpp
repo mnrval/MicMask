@@ -3,7 +3,6 @@
 #include "capture.h"
 #include <SLES/OpenSLES.h>
 #include <SLES/OpenSLES_Android.h>
-#include <shadowhook.h>
 #include <array>
 #include <atomic>
 #include <sys/mman.h>
@@ -126,7 +125,7 @@ static SLresult createEngine(SLObjectItf* object,SLuint32 n,const SLEngineOption
     return result;
 }
 void installOpenSl() {
-    if(shadowhook_hook_sym_name("libOpenSLES.so","slCreateEngine",reinterpret_cast<void*>(createEngine),reinterpret_cast<void**>(&originalEngine)))
+    if(hookSym("libOpenSLES.so","slCreateEngine",reinterpret_cast<void*>(createEngine),reinterpret_cast<void**>(&originalEngine)))
         if(mappedStats)mappedStats->hookMask.fetch_or(MM_HOOK_OPENSL);
 }
 }

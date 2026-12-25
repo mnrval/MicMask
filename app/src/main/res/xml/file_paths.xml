@@ -6,6 +6,10 @@
     <cache-path name="logshare" path="logshare/" />
     <!-- 音色导出分享（AI 变声 › 音色 › 导出） -->
     <cache-path name="voiceshare" path="voiceshare/" />
+    <!-- .mkxs 皮肤分享（声卡 › kX 机架 › 皮肤 › 分享） -->
+    <cache-path name="skinshare" path="skinshare/" />
+    <cache-path name="kxshare" path="kxshare/" />
+    <cache-path name="presetshare" path="presetshare/" />
     <!-- 文件变声结果分享 -->
     <external-files-path name="output" path="output/" />
     <files-path name="output_int" path="output/" />

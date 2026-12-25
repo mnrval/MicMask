@@ -66,10 +66,14 @@ object ShmSink {
                    val rate: Int, val channels: Int, val alive: Boolean, val smoothed: Long = 0) {
         fun hooks(): String = buildList {
             if (hookMask and 2 != 0) add("AudioRecord")
+            if (hookMask and 128 != 0) add("AudioRecord.JNI")
             if (hookMask and 4 != 0) add("AAudio.read")
             if (hookMask and 8 != 0) add("AAudio.cb")
             if (hookMask and 16 != 0) add("OpenSL")
-        }.joinToString("+").ifEmpty { "无" } + (if (hookMask and 64 != 0) "（AAudio 独占已降级为共享）" else if (hookMask and 32 != 0) "（应用请求过 AAudio 独占/低延迟）" else "")
+        }.joinToString("+").ifEmpty { "无" } + (if (hookMask and 64 != 0) "（AAudio 独占已降级为共享）" else if (hookMask and 32 != 0) "（应用请求过 AAudio 独占/低延迟）" else "") +
+            // 模块构建 6：字节系兼容路径（128 = Java 录音经 JNI 接管，256 = 借用应用自带的 ShadowHook，512 = 还在等它就绪）
+            (if (hookMask and 256 != 0) "（借用应用自带 ShadowHook）" else if (hookMask and 512 != 0) "（等应用自带 ShadowHook）"
+             else if (hookMask and 128 != 0 && hookMask and (2 or 4 or 8 or 16) == 0) "（字节系兼容：只接管 Java 录音）" else "")
         fun stageText(): String = when (stage) { 1 -> "已映射"; 2 -> "安装中"; 3 -> "已挂钩"; 4 -> "失败"; else -> "未开始" }
         fun line(): String = "$pkg(pid $pid) ${stageText()} hook=${hooks()}" + (if (error != 0) " err=$error" else "") +
             " 最近读取=${if (lastReadAgoMs < 0) "无" else "${lastReadAgoMs}ms前"} 替换=$reads 次 欠载=${underrunMs}ms 前跳=${skippedMs}ms 放行=$passthru 平滑拼接=$smoothed 次" +

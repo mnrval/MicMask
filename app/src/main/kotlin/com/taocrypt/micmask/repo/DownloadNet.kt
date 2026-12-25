@@ -92,6 +92,8 @@ object ResourcePage {
     const val TTS_VOICE = "gptsovits-voice"
     const val SOUNDPACK = "soundpack"
     const val SHIZUKU = "shizuku"
+    /** test13：虚拟声卡（kX 机架 / 皮肤 / 场景预设），导入时没选文件的提示跳这里 */
+    const val VSC = "vsc"
     val ALL = listOf(RVC_BASE, RVC_VOICE, MV2_BASE, MV2_VOICE, TTS_BASE, TTS_VOICE, SOUNDPACK, SHIZUKU)
 
     /** 带锚点的资源页地址；[anchor] 为空 = 页面顶部 */

@@ -1,25 +1,68 @@
 name: 更新赞赏墙
 on:
   schedule:
-    - cron: "17 */6 * * *"   # 每 6 小时
+    - cron: "17 */6 * * *"   # 每 6 小时：爱发电 → sponsors/sponsors.json
+    # 后台快照 → sponsors/wall.json：CF 额度 UTC 0 点重置，00:05（北京 08:05）拉一次；
+    # GitHub 定时任务常晚到几小时甚至被跳过，02:05（北京 10:05）再补一次，内容没变不提交
+    - cron: "5 0 * * *"
+    - cron: "5 2 * * *"
   workflow_dispatch:
+    inputs:
+      what:
+        description: 更新哪一份
+        type: choice
+        options: [both, afdian, wall]
+        default: both
 permissions:
   contents: write
+# 两个定时可能挨着触发：串行跑，避免两次提交抢着推
+concurrency:
+  group: sponsors
+  cancel-in-progress: false
 jobs:
   sponsors:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: 选择要更新的名单
+        id: sel
+        run: |
+          s="${{ github.event.schedule }}"; w="${{ github.event.inputs.what }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            afdian=$([ "$w" != "wall" ] && echo 1 || echo 0); wall=$([ "$w" != "afdian" ] && echo 1 || echo 0)
+          elif [ "$s" = "17 */6 * * *" ]; then afdian=1; wall=0
+          else afdian=0; wall=1; fi
+          echo "afdian=$afdian" >> "$GITHUB_OUTPUT"; echo "wall=$wall" >> "$GITHUB_OUTPUT"
       - name: 拉取爱发电赞助者
+        if: steps.sel.outputs.afdian == '1'
         env:
           AFDIAN_USER_ID: ${{ secrets.AFDIAN_USER_ID }}
           AFDIAN_TOKEN: ${{ secrets.AFDIAN_TOKEN }}
           AFDIAN_PLAN_ID: 5a2e6d94e42011f18ad35254001e7c00
           SHOW_REMARK: "1"
         run: python3 tools/afdian_sponsors.py
+      - name: 拉取后台赞赏墙快照
+        if: steps.sel.outputs.wall == '1'
+        # 后台拉不到（额度超限、宕机）只记警告、保留旧快照，不让整个任务失败
+        continue-on-error: true
+        env:
+          BEACON_URL: ${{ secrets.BEACON_URL }}
+          BEACON_APP_ID: ${{ secrets.BEACON_APP_ID }}
+          BEACON_KEY: ${{ secrets.BEACON_KEY }}
+        run: python3 tools/beacon_wall_snapshot.py
       - name: 提交
         run: |
           git config user.name "Taocrypt"
           git config user.email "60217493+Taocrypt@users.noreply.github.com"
+          # 每份名单单独一个提交、只改它自己那一个文件，发版时好辨认、rebase 也不会冲突
           git add sponsors/sponsors.json
-          git diff --cached --quiet || (git commit -m "chore: 更新赞赏墙" && git push)
+          git diff --cached --quiet || git commit -m "chore: 更新赞赏墙"
+          if [ -f sponsors/wall.json ]; then git add sponsors/wall.json; fi
+          git diff --cached --quiet || git commit -m "chore: 更新赞赏墙快照"
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/${{ github.ref_name }})" ] && exit 0
+          # 期间 main 有新提交（比如发版）时先 rebase 再推，最多试 3 次
+          for i in 1 2 3; do
+            git push && exit 0
+            sleep $((i * 5)); git pull --rebase origin ${{ github.ref_name }}
+          done
+          exit 1

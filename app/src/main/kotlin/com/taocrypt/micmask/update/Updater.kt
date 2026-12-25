@@ -88,6 +88,31 @@ object Updater {
     val forced = MutableStateFlow<Release?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var dlJob: Job? = null
+    /** 启动提示（UpdateNoticeDialog） */
+    val notice = MutableStateFlow(false)
+    @Volatile private var pk: PkgMeta.Kind? = null
+    @Volatile private var started = false
+
+    @Synchronized private fun pkgKind(ctx: Context): PkgMeta.Kind {
+        pk?.let { return it }
+        var info: PkgMeta.Info? = null
+        var err: Throwable? = null
+        if (!BuildConfig.DEBUG) try { info = PkgMetaSource.read(ctx) } catch (t: Throwable) { err = t }
+        val k = PkgMeta.kind(BuildConfig.DEBUG, info)
+        if (k == PkgMeta.Kind.U) L.w("更新：" + PkgMeta.line(k, err)) else L.i("更新：" + PkgMeta.line(k))
+        pk = k
+        return k
+    }
+
+    /** 每个进程第一次检查时记一次启动 */
+    private fun onStart(ctx: Context) {
+        val sp = Prefs.main(ctx)
+        val now = System.currentTimeMillis()
+        val t = LaunchTally.bump(LaunchTally.T(sp.getInt("upd_lc", 0), sp.getLong("upd_lt", 0L)), now)
+        val k = pkgKind(ctx)
+        sp.edit().putInt("upd_lc", t.count).putLong("upd_lt", t.first).putString("upd_lk", k.code).apply()
+        if (PkgMeta.notice(k, LaunchTally.ready(t, now))) notice.value = true
+    }
 
     // ---------------------------------------------------------------- 设置
     fun mode(ctx: Context) = Prefs.main(ctx).getInt("upd_mode", 0) // 0 自动 1 始终直连
@@ -295,11 +320,13 @@ object Updater {
     /** 检查更新；[silent]=启动时自动检查：只在有新版且没被跳过（或强制）时弹框 */
     fun check(ctx: Context, silent: Boolean = false) {
         val s = _state.value
+        val app = ctx.applicationContext
+        if (!started) { started = true; scope.launch { runCatching { onStart(app) }.onFailure { L.w("更新：启动记录失败 ${it.javaClass.simpleName}") } } }
         if (s is State.Checking || s is State.Downloading) return
         _state.value = State.Checking
         scope.launch {
             _state.value = try {
-                val r = fetchRelease(ctx.applicationContext)
+                val r = fetchRelease(app)
                 if (isNewer(r.tag, BuildConfig.VERSION_NAME)) {
                     L.i("更新：发现 ${r.tag}${if (r.forces()) "（强制）" else ""}")
                     if (r.forces()) forced.value = r
